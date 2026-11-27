@@ -1,6 +1,7 @@
 #include "ArrangeView.h"
 #include "Utf8.h"
 #include "Engine/BuiltinInstrument.h"
+#include "Drummer/DrummerManager.h"
 
 using namespace juce;
 
@@ -12,7 +13,7 @@ namespace
             return Icons::waveform();
 
         const auto preset = track.getChildWithName (IDs::INSTRUMENT)[IDs::preset].toString();
-        return preset == "Batterie" ? Icons::drums() : Icons::keyboard();
+        return (DrummerManager::isDrummerTrack (track) || Drummer::isDrumKit (preset)) ? Icons::drums() : Icons::keyboard();
     }
 
     String instrumentLabel (const ValueTree& track)
@@ -21,7 +22,12 @@ namespace
             return "Enregistreur audio";
 
         auto inst = track.getChildWithName (IDs::INSTRUMENT);
-        return inst.isValid() ? PluginHost::getDisplayName (inst) : String ("Aucun instrument");
+        const auto name = inst.isValid() ? PluginHost::getDisplayName (inst) : String ("Aucun instrument");
+
+        if (DrummerManager::isDrummerTrack (track))
+            return Drummer::findStyle (track[IDs::drummer].toString()).name + "  ·  "_u + name;
+
+        return name;
     }
 
     /** Décodage d'une boucle glissée depuis le navigateur. */
@@ -654,6 +660,28 @@ void TrackLanes::paintMidiNotes (Graphics& g, const ValueTree& r, Rectangle<floa
     if (r.getNumChildren() == 0)
         return;
 
+    if (DrummerManager::isDrummerRegion (r))
+    {
+        // vue « batteur » : cymbales en haut, caisse claire et toms au milieu, grosse caisse en bas
+        const float laneH = area.getHeight() / 3.0f;
+        const double ppb = owner.ctx.edit.pixelsPerBeat;
+
+        for (auto n : r)
+        {
+            const int pitch = n[IDs::pitch];
+            const int lane = (pitch == 35 || pitch == 36) ? 2
+                           : (pitch == 37 || pitch == 38 || pitch == 39 || pitch == 40 || pitch == 41 || pitch == 43
+                              || pitch == 45 || pitch == 47 || pitch == 48 || pitch == 50) ? 1 : 0;
+            const float vel = (float) (int) n[IDs::velocity] / 127.0f;
+            const float x = area.getX() + (float) ((double) n[IDs::start] * ppb);
+            const float h = jmax (2.0f, laneH * (0.25f + 0.7f * vel));
+            const float y = area.getY() + laneH * (float) lane + (laneH - h) * 0.5f;
+            g.setColour (c.withAlpha (0.35f + 0.65f * vel));
+            g.fillRect (x, y, jmax (1.5f, (float) ppb * 0.06f), h);
+        }
+        return;
+    }
+
     int lo = 127, hi = 0;
     for (auto n : r)
     {
@@ -829,8 +857,21 @@ void TrackLanes::mouseDoubleClick (const MouseEvent& e)
         return;
     }
 
-    // double-clic sur une piste d'instrument vide : nouvelle région d'une mesure
+    // double-clic sur une piste de batteur vide : nouvelle région de batteur de 4 mesures
     auto track = ctx.project.getTracks().getChild (owner.trackIndexAtY (e.y));
+    if (track.isValid() && DrummerManager::isDrummerTrack (track))
+    {
+        const double bar = ctx.beatsPerBar();
+        const double start = jmax (0.0, std::floor (owner.xToBeat ((float) e.x) / bar) * bar);
+        ctx.project.undo.beginNewTransaction ("Nouvelle région de batteur"_u);
+        auto r = DrummerManager::createDrummerRegion (ctx.project, track, start, bar * 4);
+        ctx.edit.selectRegion (r);
+        if (ctx.openEditor)
+            ctx.openEditor (r);
+        return;
+    }
+
+    // double-clic sur une piste d'instrument vide : nouvelle région d'une mesure
     if (track.isValid() && Project::isMidiTrack (track))
     {
         const double bar = ctx.beatsPerBar();
@@ -869,12 +910,16 @@ void TrackLanes::showRegionMenu (ValueTree region)
     const double start = region[IDs::start];
     const bool canSplit = playhead > start && playhead < start + (double) region[IDs::length];
 
+    const bool isDrummer = DrummerManager::isDrummerRegion (region);
     PopupMenu m;
     if (isMidi)
-        m.addItem (1, "Modifier dans l'éditeur"_u);
+        m.addItem (1, isDrummer ? "Réglages du batteur"_u : "Modifier dans l'éditeur"_u);
     m.addItem (2, "Couper à la tête de lecture"_u, canSplit);
     m.addItem (3, "Dupliquer");
-    m.addItem (4, "Boucler la région"_u, true, (bool) region[IDs::looped]);
+    if (! isDrummer)
+        m.addItem (4, "Boucler la région"_u, true, (bool) region[IDs::looped]);
+    else
+        m.addItem (7, "Convertir en région MIDI"_u);
     m.addItem (5, "Renommer…"_u);
     m.addSeparator();
     m.addItem (6, "Supprimer");
@@ -911,6 +956,10 @@ void TrackLanes::showRegionMenu (ValueTree region)
                 }), true);
                 break;
             }
+            case 7:
+                um->beginNewTransaction ("Convertir en région MIDI"_u);
+                DrummerManager::convertToMidi (c.project, region);
+                break;
             case 6:
                 um->beginNewTransaction ("Supprimer la région"_u);
                 region.getParent().removeChild (region, um);
@@ -1211,6 +1260,7 @@ void ArrangeView::addTrackFromMenu()
         builtin.addItem (100 + i, presets[i]);
 
     m.addSectionHeader ("Nouvelle piste");
+    m.addItem (4, "Batteur virtuel");
     m.addSubMenu ("Instrument intégré"_u, builtin);
 
     auto instruments = ctx.plugins.getInstruments();
@@ -1237,6 +1287,18 @@ void ArrangeView::addTrackFromMenu()
         else if (r == 3)
         {
             ctx.plugins.showPluginManager();
+        }
+        else if (r == 4)
+        {
+            p.undo.beginNewTransaction ("Nouveau batteur");
+            const double bar = ctx.beatsPerBar();
+            const double length = jmax (bar * 8, std::ceil (p.getEndBeat() / bar) * bar);
+            auto t = DrummerManager::createDrummerTrack (p, "leo", length);
+            ctx.edit.selectTrack (t[IDs::id]);
+            auto region = t.getChildWithName (IDs::REGION);
+            ctx.edit.selectRegion (region);
+            if (ctx.openEditor)
+                ctx.openEditor (region);
         }
         else if (r >= 100 && r < 100 + presets.size())
         {

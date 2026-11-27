@@ -44,3 +44,21 @@ target_link_libraries(MyBand
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# Tests (générateur du batteur virtuel)
+option(MYBAND_BUILD_TESTS "Compiler les tests" ON)
+if(MYBAND_BUILD_TESTS)
+    juce_add_console_app(MyBandTests PRODUCT_NAME "MyBandTests")
+    juce_generate_juce_header(MyBandTests)
+    target_sources(MyBandTests PRIVATE
+        Tests/DrummerTests.cpp
+        Source/Drummer/DrummerStyles.cpp
+        Source/Drummer/DrummerGenerator.cpp)
+    target_include_directories(MyBandTests PRIVATE Source)
+    target_compile_definitions(MyBandTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+    target_link_libraries(MyBandTests
+        PRIVATE juce::juce_core juce::juce_data_structures juce::juce_graphics
+        PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    enable_testing()
+    add_test(NAME drummer COMMAND MyBandTests --quiet)
+endif()

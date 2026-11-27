@@ -151,8 +151,8 @@ Colour Project::getTrackColour (const ValueTree& t)
 
     if (isMidiTrack (t))
     {
-        auto inst = t.getChildWithName (IDs::INSTRUMENT);
-        if (inst[IDs::preset].toString() == "Batterie")
+        const auto preset = t.getChildWithName (IDs::INSTRUMENT)[IDs::preset].toString();
+        if (t.hasProperty (IDs::drummer) || preset.startsWith ("Batterie") || preset.startsWith ("Boîte"_u))
             return Colour (0xffe0b03a);
 
         return Colour (0xff4cc35a);

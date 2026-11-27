@@ -12,6 +12,10 @@ Source/
 │   ├── AudioClipCache.*     décodage, rééchantillonnage (calage tempo), formes d'onde
 │   ├── BuiltinInstrument.*  instruments synthétisés intégrés (AudioProcessor)
 │   └── PluginHost.*         VST3/AU/LV2 : scan, instanciation, fenêtres d'édition
+├── Drummer/
+│   ├── DrummerStyles.*      les batteurs (personnalités) et les kits
+│   ├── DrummerGenerator.*   génération déterministe des notes (mesure, groove, fills, humanisation)
+│   └── DrummerManager.*     régénère les régions de batteur quand le modèle change
 ├── Library/
 │   └── LoopLibrary.*        scan des dossiers de boucles, lecture MIDI, pack de démo
 └── UI/
@@ -20,6 +24,7 @@ Source/
     ├── ArrangeView.*        en-têtes de piste, règle, régions (glisser, étirer, boucler, déposer)
     ├── PianoRoll.*          éditeur de notes
     ├── LoopBrowser.*        navigateur de boucles
+    ├── DrummerEditor.*      éditeur du batteur (cartes, pavé XY, réglages)
     ├── TrackInspector.*     instrument / effets / réglages de piste + clavier à l'écran
     └── Theme.*              couleurs, look & feel, icônes vectorielles
 ```
@@ -37,3 +42,14 @@ Une région possède `start`, `length`, `offset` (décalage dans son contenu), `
 Chaîne d'une piste : régions audio ou événements MIDI → instrument (pistes MIDI) → effets → volume/pan → bus master, avec envois vers la réverbération et l'écho (croche pointée, ping-pong) → limiteur doux.
 
 L'export hors-ligne retire le callback du périphérique audio, puis appelle le même `renderBlock` sur un thread de travail (plugins en mode `setNonRealtime`). Le rendu temps réel et l'export sont donc identiques, au métronome et à la pré-écoute près.
+
+## Batteur virtuel
+
+Une région de batteur est une région MIDI qui porte la propriété `drummer` et ses réglages (`complexity`, `loudness`, `fills`, `swing`, `feel`, `humanize`, `percussion`, `cymbal`, `seed`). `DrummerManager` régénère ses notes dès qu'un réglage, la position, la longueur, le tempo ou la signature change. Les notes sont écrites hors de l'`UndoManager` : la génération est déterministe, donc annuler un réglage redonne le même jeu.
+
+Le générateur (`DrummerGenerator.cpp`) travaille en doubles-croches :
+
+1. **Mesure.** `Meter::analyse` découpe la mesure en pulsations (noires, noires pointées en mesure composée, groupes de 2 ou 3 croches en mesure asymétrique), regroupées en cellules *appui / contretemps / faible*. C'est ce qui place grosse caisse et caisse claire dans n'importe quelle signature.
+2. **Motif de région.** Il est tiré une fois par région à partir de la graine : grosses caisses syncopées pondérées, notes fantômes, charleston ouvert, micro-placement de chaque position. Un batteur répète son groove, et c'est ce qui le rend crédible.
+3. **Variations et fills.** Chaque mesure ajoute de petites variations (une mesure sur deux), et les fills tombent en fin de phrase et de région : figures rythmiques, descente de toms ou roulement électronique, grosse caisse dessous, crash à la mesure suivante.
+4. **Humanisation.** Placement propre au style et à chaque instrument, imprécision gaussienne, fills légèrement pressés, nuances et accents. Le swing décale les croches ou les doubles-croches paires.

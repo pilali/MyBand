@@ -58,11 +58,12 @@ namespace
 }
 
 MainComponent::MainComponent (AppContext& c)
-    : ctx (c), controlBar (c), arrange (c), pianoRoll (c), loopBrowser (c), inspector (c), keyboardPanel (c)
+    : ctx (c), controlBar (c), arrange (c), pianoRoll (c), drummerEditor (c), loopBrowser (c), inspector (c), keyboardPanel (c)
 {
     addAndMakeVisible (controlBar);
     addAndMakeVisible (arrange);
     addChildComponent (pianoRoll);
+    addChildComponent (drummerEditor);
     addChildComponent (loopBrowser);
     addChildComponent (inspector);
     addChildComponent (keyboardPanel);
@@ -82,7 +83,9 @@ MainComponent::MainComponent (AppContext& c)
     {
         if (region.isValid() && ! region.hasProperty (IDs::file))
         {
-            pianoRoll.setRegion (region);
+            showingDrummer = DrummerManager::isDrummerRegion (region);
+            if (showingDrummer) drummerEditor.setRegion (region);
+            else                pianoRoll.setRegion (region);
             setBottom (Bottom::editor);
         }
     };
@@ -125,7 +128,17 @@ void MainComponent::changeListenerCallback (ChangeBroadcaster*)
 
     auto r = ctx.edit.selectedRegion;
     if (bottom == Bottom::editor && r.isValid() && ! r.hasProperty (IDs::file))
-        pianoRoll.setRegion (r);
+    {
+        const bool drummer = DrummerManager::isDrummerRegion (r);
+        if (drummer) drummerEditor.setRegion (r);
+        else         pianoRoll.setRegion (r);
+
+        if (drummer != showingDrummer)
+        {
+            showingDrummer = drummer;
+            resized();
+        }
+    }
 }
 
 void MainComponent::timerCallback()
@@ -138,11 +151,12 @@ void MainComponent::setBottom (Bottom b)
 {
     bottom = b;
 
-    if (b == Bottom::editor && ! pianoRoll.getRegion().isValid())
+    auto r = ctx.edit.selectedRegion;
+    if (b == Bottom::editor && r.isValid() && ! r.hasProperty (IDs::file))
     {
-        auto r = ctx.edit.selectedRegion;
-        if (r.isValid() && ! r.hasProperty (IDs::file))
-            pianoRoll.setRegion (r);
+        showingDrummer = DrummerManager::isDrummerRegion (r);
+        if (showingDrummer) drummerEditor.setRegion (r);
+        else                pianoRoll.setRegion (r);
     }
 
     resized();
@@ -162,7 +176,8 @@ void MainComponent::resized()
     if (loopsVisible)
         loopBrowser.setBounds (r.removeFromRight (340));
 
-    pianoRoll.setVisible (bottom == Bottom::editor);
+    pianoRoll.setVisible (bottom == Bottom::editor && ! showingDrummer);
+    drummerEditor.setVisible (bottom == Bottom::editor && showingDrummer);
     inspector.setVisible (bottom == Bottom::inspector);
     keyboardPanel.setVisible (bottom == Bottom::keyboard);
 
@@ -172,6 +187,7 @@ void MainComponent::resized()
         auto area = r.removeFromBottom (h);
         r.removeFromBottom (1);
         pianoRoll.setBounds (area);
+        drummerEditor.setBounds (area);
         inspector.setBounds (area);
         keyboardPanel.setBounds (area);
     }
@@ -396,6 +412,7 @@ void MainComponent::newSong()
     ctx.engine.returnToStart();
     PluginWindows::closeAll();
     pianoRoll.setRegion ({});
+    drummerEditor.setRegion ({});
     ctx.edit.selectRegion ({});
     ctx.project.resetToNew();
     ctx.edit.selectTrack (ctx.project.getTracks().getChild (0)[IDs::id]);
@@ -420,6 +437,7 @@ void MainComponent::openSongFile (const File& f)
     ctx.engine.stop();
     PluginWindows::closeAll();
     pianoRoll.setRegion ({});
+    drummerEditor.setRegion ({});
     ctx.edit.selectRegion ({});
 
     String error;

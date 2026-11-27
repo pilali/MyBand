@@ -7,6 +7,7 @@
 #include "UI/AppContext.h"
 #include "UI/MainComponent.h"
 #include "UI/Theme.h"
+#include "Drummer/DrummerManager.h"
 
 using namespace juce;
 
@@ -40,6 +41,7 @@ public:
         pluginHost = std::make_unique<PluginHost> (properties);
         project.resetToNew();
         engine = std::make_unique<AudioEngine> (project, *pluginHost, deviceManager, formatManager);
+        drummers = std::make_unique<DrummerManager> (project);
         loops = std::make_unique<LoopLibrary> (formatManager, properties);
         loops->rescan();
 
@@ -70,12 +72,13 @@ public:
             return false;
         }
 
+        drummers->flush();
         engine->rebuildNow();
         engine->beginOfflineRender();
         const bool ok = engine->renderToFile (output, 24, {}, error);
         engine->endOfflineRender();
 
-        if (ok) std::cout << "Exporté : " << output.getFullPathName() << std::endl;
+        if (ok) std::cout << "Exporté : "_u << output.getFullPathName() << std::endl;
         else    std::cerr << "Erreur : " << error << std::endl;
         return ok;
     }
@@ -92,6 +95,7 @@ public:
         PluginWindows::closeAll();
         context = nullptr;
         loops = nullptr;
+        drummers = nullptr;
         engine = nullptr;
         pluginHost = nullptr;
         deviceManager.closeAudioDevice();
@@ -162,6 +166,7 @@ private:
     Project project;
     std::unique_ptr<PluginHost> pluginHost;
     std::unique_ptr<AudioEngine> engine;
+    std::unique_ptr<DrummerManager> drummers;
     std::unique_ptr<LoopLibrary> loops;
     std::unique_ptr<AppContext> context;
     std::unique_ptr<MainWindow> mainWindow;

@@ -74,6 +74,18 @@ namespace IDs
     MYBAND_ID (state)
     MYBAND_ID (bypass)
 
+    // Batteur virtuel (propriétés d'une région de batteur et de sa piste)
+    MYBAND_ID (drummer)
+    MYBAND_ID (complexity)
+    MYBAND_ID (loudness)
+    MYBAND_ID (fills)
+    MYBAND_ID (swing)
+    MYBAND_ID (feel)
+    MYBAND_ID (humanize)
+    MYBAND_ID (percussion)
+    MYBAND_ID (cymbal)
+    MYBAND_ID (seed)
+
    #undef MYBAND_ID
 }
 

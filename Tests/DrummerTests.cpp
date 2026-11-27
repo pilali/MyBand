@@ -1,0 +1,200 @@
+// Tests du batteur virtuel : affiche les grooves en grille et vérifie des invariants.
+// Usage : MyBandTests [--quiet]
+
+#include <JuceHeader.h>
+#include "Utf8.h"
+#include "Drummer/DrummerGenerator.h"
+
+using namespace juce;
+
+namespace
+{
+    int failures = 0;
+
+    void check (bool condition, const String& what)
+    {
+        if (! condition)
+        {
+            ++failures;
+            std::cout << "  ÉCHEC : "_u << what << std::endl;
+        }
+    }
+
+    char symbolFor (const NoteData& n)
+    {
+        switch (n.pitch)
+        {
+            case 36: return 'K';
+            case 37: return 'r';
+            case 38: return n.velocity < 50 ? 'g' : 'S';
+            case 39: return 'C';
+            case 42: return 'x';
+            case 44: return 'p';
+            case 46: return 'O';
+            case 49: return '*';
+            case 51: case 53: return 'R';
+            case 43: case 45: case 47: case 50: return 'T';
+            default: return 'P';
+        }
+    }
+
+    /** Une ligne par famille d'instruments, une colonne par double-croche. */
+    void printGrid (const std::vector<NoteData>& notes, const Drummer::Meter& meter, int bars)
+    {
+        const char* rows[] = { "Cymb ", "Perc ", "Toms ", "Caisse", "GC   " };
+        auto rowOf = [] (int pitch)
+        {
+            if (pitch == 42 || pitch == 44 || pitch == 46 || pitch == 49 || pitch == 51 || pitch == 53) return 0;
+            if (pitch == 43 || pitch == 45 || pitch == 47 || pitch == 50) return 2;
+            if (pitch == 37 || pitch == 38 || pitch == 39) return 3;
+            if (pitch == 36) return 4;
+            return 1;
+        };
+
+        const int cols = meter.bar16 * bars;
+        std::vector<std::string> grid (5, std::string ((size_t) cols, '.'));
+
+        for (int b = 0; b < bars; ++b)
+            for (auto& p : meter.pulses)
+                for (auto& line : grid)
+                    if (line[(size_t) (b * meter.bar16 + p.start)] == '.')
+                        line[(size_t) (b * meter.bar16 + p.start)] = ':';
+
+        for (auto& n : notes)
+        {
+            const int col = (int) std::round (n.start * 4.0);
+            if (col >= 0 && col < cols)
+            {
+                auto& cell = grid[(size_t) rowOf (n.pitch)][(size_t) col];
+                if (cell == '.' || cell == ':' || n.pitch == 49 || n.pitch == 36)
+                    cell = symbolFor (n);
+            }
+        }
+
+        for (int r = 0; r < 5; ++r)
+        {
+            std::string line;
+            for (int b = 0; b < bars; ++b)
+                line += "|" + grid[(size_t) r].substr ((size_t) (b * meter.bar16), (size_t) meter.bar16);
+            std::cout << "    " << rows[r] << " " << line << "|" << std::endl;
+        }
+    }
+
+    bool hasNoteNear (const std::vector<NoteData>& notes, int pitch, double beat, double tolerance = 0.12)
+    {
+        for (auto& n : notes)
+            if (n.pitch == pitch && std::abs (n.start - beat) <= tolerance)
+                return true;
+        return false;
+    }
+
+    int countInRange (const std::vector<NoteData>& notes, std::initializer_list<int> pitches, double from, double to)
+    {
+        int count = 0;
+        for (auto& n : notes)
+            if (n.start >= from && n.start < to)
+                for (int p : pitches)
+                    if (n.pitch == p) ++count;
+        return count;
+    }
+
+    void runCase (const String& styleId, int num, int den, bool print)
+    {
+        const auto& style = Drummer::findStyle (styleId);
+        auto params = Drummer::Params::defaultsFor (style);
+        params.seed = 42;
+        params.fills = 0.55f;
+        const auto meter = Drummer::Meter::analyse (num, den);
+        const double bpb = meter.beatsPerBar();
+        const int bars = 4;
+        const double tempo = 100.0;
+
+        std::cout << style.name << " (" << style.genre << ") en " << num << "/" << den << std::endl;
+
+        // grille lisible : sans humanisation ni swing
+        auto display = params;
+        display.humanize = 0.0f;
+        display.swing = 0.0f;
+        display.feel = 0.0f;
+        auto quantised = Drummer::generate (display, num, den, tempo, 0.0, bars * bpb);
+        if (print)
+            printGrid (quantised, meter, bars);
+
+        // invariants sur la version humanisée
+        auto notes = Drummer::generate (params, num, den, tempo, 0.0, bars * bpb);
+        auto again = Drummer::generate (params, num, den, tempo, 0.0, bars * bpb);
+
+        check (! notes.empty(), "aucune note générée"_u);
+        check (notes.size() == again.size(), "génération non déterministe"_u);
+
+        for (size_t i = 0; i < jmin (notes.size(), again.size()); ++i)
+            check (notes[i].pitch == again[i].pitch && notes[i].start == again[i].start
+                     && notes[i].velocity == again[i].velocity, "génération non déterministe"_u);
+
+        for (auto& n : notes)
+        {
+            check (n.start >= 0.0 && n.start < bars * bpb, "note hors de la région"_u);
+            check (n.velocity >= 1 && n.velocity <= 127, "vélocité invalide"_u);
+            check (n.length > 0.0, "longueur nulle");
+        }
+
+        // grosse caisse sur le premier temps de chaque mesure (sauf jazz : grosse caisse plume)
+        for (int b = 0; b < bars; ++b)
+            check (hasNoteNear (quantised, 36, b * bpb, 0.01), "pas de grosse caisse sur le temps 1 de la mesure " + String (b + 1));
+
+        // fill dans la dernière mesure (fin de phrase de 4 mesures), crash au début de la suivante
+        const double lastBar = (bars - 1) * bpb;
+        const int fillNotes = countInRange (quantised, { 38, 43, 45, 47, 50 }, lastBar + bpb / 2, bars * bpb);
+        const int earlierNotes = countInRange (quantised, { 38, 43, 45, 47, 50 }, bpb / 2, bpb);
+        check (fillNotes > earlierNotes, "pas de fill audible en fin de phrase (" + String (fillNotes) + " vs " + String (earlierNotes) + ")");
+
+        auto next = Drummer::generate (display, num, den, tempo, bars * bpb, bars * bpb);
+        check (hasNoteNear (next, 49, 0.0, 0.05), "pas de crash au début de la phrase suivante"_u);
+
+        std::cout << "    " << notes.size() << " notes sur " << bars << " mesures" << std::endl << std::endl;
+    }
+}
+
+int main (int argc, char** argv)
+{
+    const bool quiet = argc > 1 && String (argv[1]) == "--quiet";
+
+    std::cout << "Légende : K grosse caisse, S caisse claire, g note fantôme, r cross-stick, C clap, x charleston,"_u
+              << " O charleston ouvert, p charleston au pied, R ride, * crash, T tom, P percussion" << std::endl << std::endl;
+
+    // tous les batteurs en 4/4
+    for (auto& s : Drummer::getStyles())
+        runCase (s.id, 4, 4, ! quiet);
+
+    // signatures
+    for (auto [num, den] : std::vector<std::pair<int, int>> { { 3, 4 }, { 6, 8 }, { 7, 4 }, { 5, 4 }, { 7, 8 }, { 12, 8 }, { 2, 2 } })
+        runCase ("leo", num, den, ! quiet);
+
+    runCase ("hugo", 3, 4, ! quiet);
+    runCase ("maya", 7, 8, ! quiet);
+
+    // région commençant en milieu de morceau et pas sur une mesure
+    {
+        Drummer::Params p;
+        auto notes = Drummer::generate (p, 4, 4, 120.0, 6.0, 10.0);
+        for (auto& n : notes)
+            check (n.start >= 0.0 && n.start < 10.0, "région décalée : note hors limites"_u);
+        check (! notes.empty(), "région décalée vide"_u);
+    }
+
+    // une nouvelle « variation » (graine) change le jeu
+    {
+        Drummer::Params a, b;
+        a.complexity = b.complexity = 0.8f;
+        b.seed = 7;
+        auto na = Drummer::generate (a, 4, 4, 120.0, 0.0, 16.0);
+        auto nb = Drummer::generate (b, 4, 4, 120.0, 0.0, 16.0);
+        bool different = na.size() != nb.size();
+        for (size_t i = 0; ! different && i < na.size(); ++i)
+            different = na[i].pitch != nb[i].pitch || na[i].start != nb[i].start;
+        check (different, "changer la graine ne change rien");
+    }
+
+    std::cout << (failures == 0 ? "TOUS LES TESTS PASSENT" : String (failures) + " ÉCHEC(S)"_u) << std::endl;
+    return failures == 0 ? 0 : 1;
+}

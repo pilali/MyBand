@@ -5,6 +5,7 @@
 - Pistes **audio** (enregistrement micro/guitare) et pistes **d'instrument MIDI**
 - Hébergement de plugins **VST3**, **Audio Unit** (macOS) et **LV2** (et LADSPA sous Linux), pour les instruments comme pour les effets
 - 7 **instruments intégrés** utilisables sans aucun plugin : piano, piano électrique, orgue, synthé lead, nappe, basse, batterie
+- **Batteur virtuel** : 7 batteurs aux styles différents (pop rock, funk, hip-hop, électro, jazz, ballade, hard rock) qui jouent automatiquement des régions de batterie, et 6 kits acoustiques ou électroniques. Voir plus bas.
 - **Bibliothèque de boucles** : catégories, recherche, pré-écoute au tempo du morceau, glisser-déposer. Les boucles audio sont calées sur le tempo et les boucles MIDI importées en notes éditables. Les Apple Loops installées peuvent être ajoutées.
 - **Piano roll** classique : crayon, déplacement, redimensionnement, sélection rectangle, quantification, vélocité, transposition
 - **Clavier à l'écran** façon « Touch Instrument » et entrée MIDI matérielle
@@ -62,6 +63,21 @@ Export sans interface :
 MyBand --export morceau.myband mixage.wav
 ```
 
+### Batteur virtuel
+
+Bouton **+** → *Batteur virtuel*. Une piste jaune apparaît avec une région qui couvre le morceau. Double-cliquez sur la région pour ouvrir l'éditeur du batteur :
+
+- **choix du batteur** : Léo (pop rock), Maya (funk & soul), Sam (hip-hop), Inès (électro / house), Hugo (jazz), Nora (ballade / folk), Max (hard rock). Chacun a son placement (en avant ou en arrière du temps), ses notes fantômes, ses syncopes, ses fills et son kit ;
+- **pavé** *Simple ↔ Complexe* / *Doux ↔ Fort* ;
+- **fills**, **swing**, **placement**, **humanisation**, **percussions** (tambourin, shaker, claps, cloche), **cymbale** (automatique, charleston ou ride) ;
+- **kit** : Batterie (studio), Vintage, Jazz (balais), Lo-Fi, Boîte à rythmes 808, Boîte à rythmes Électro. On peut aussi choisir un plugin de batterie General MIDI dans les réglages de piste ;
+- **Nouvelle variation** : le batteur rejoue la partie autrement ;
+- **Convertir en région MIDI** : fige les notes pour les éditer dans le piano roll.
+
+La partie s'adapte au **tempo** et à la **signature**. Les mesures simples (2/4, 3/4, 4/4, 5/4, 7/4…), composées (6/8, 9/8, 12/8) et asymétriques (5/8, 7/8 en 2+2+3…) ont chacune leur placement de grosse caisse et de caisse claire. Le batteur répète son groove avec de petites variations, joue un fill toutes les 4 ou 8 mesures (selon le réglage) et à la fin de chaque région, puis un crash au début de la phrase suivante. Étirer, déplacer ou couper une région la fait rejouer.
+
+`MyBandTests` affiche les grooves générés sous forme de grilles et vérifie leurs invariants.
+
 ### Bibliothèque de boucles
 
 Au premier lancement, MyBand génère un petit pack de boucles de démonstration dans `~/Music/MyBand/Boucles` (Musique/MyBand/Boucles). On peut ajouter n'importe quel dossier (bouton *Dossiers…*). La catégorie d'une boucle est le nom de son dossier, et son tempo est lu dans le nom du fichier (`Mon groove 96bpm.wav`) ou dans ses métadonnées (Apple Loops, ACID).
@@ -75,7 +91,8 @@ Un morceau est un fichier XML `.myband`. Les fichiers audio sont référencés p
 - Calage au tempo par **rééchantillonnage** (la hauteur suit le tempo, comme une platine). Prochaine étape : un vrai time-stretch avec Rubber Band (GPL).
 - Tempo fixe pour tout le morceau (pas d'automation de tempo)
 - Pas d'automation de paramètres ni de table de mixage dédiée
-- Pas de « Live Loops », de batteur virtuel ni d'Smart Instruments
+- Pas de « Live Loops » ni de Smart Instruments
+- Batteur virtuel : les kits intégrés sont synthétisés (pas d'échantillons), donc moins réalistes qu'un kit échantillonné. Pour un son acoustique réaliste, utilisez un plugin de batterie General MIDI (par exemple DrumGizmo en LV2). Les régions de batteur ne suivent pas encore le rythme d'une autre piste (basse…).
 - VST2 non pris en charge (SDK plus distribué par Steinberg)
 - Les plugins sont scannés dans le processus de l'application : un plugin défectueux peut la faire planter pendant le scan (il est alors mis de côté au scan suivant)
 

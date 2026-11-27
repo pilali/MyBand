@@ -7,6 +7,7 @@
 #include "PianoRoll.h"
 #include "LoopBrowser.h"
 #include "TrackInspector.h"
+#include "DrummerEditor.h"
 
 /** Fenêtre principale : barre de contrôle, vue des pistes, panneau inférieur
     (clavier / éditeur / réglages de piste) et navigateur de boucles. */
@@ -42,6 +43,8 @@ private:
     ControlBar controlBar;
     ArrangeView arrange;
     PianoRoll pianoRoll;
+    DrummerEditor drummerEditor;
+    bool showingDrummer = false;
     LoopBrowser loopBrowser;
     TrackInspector inspector;
     KeyboardPanel keyboardPanel;
@@ -63,9 +66,18 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     void markDirty() { if (! dirty) { dirty = true; updateTitle(); } }
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier& p) override { if (p != IDs::state) markDirty(); }
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override             { markDirty(); }
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override      { markDirty(); }
+    // les notes et propriétés recalculées par le batteur virtuel ne sont pas des modifications de l'utilisateur
+    static bool isGenerated (const juce::ValueTree& t, const juce::Identifier& p = {})
+    {
+        if (t.hasType (IDs::NOTE))
+            return t.getParent().hasProperty (IDs::drummer);
+        return t.hasType (IDs::REGION) && t.hasProperty (IDs::drummer)
+                 && (p == IDs::offset || p == IDs::looped || p == IDs::contentLength || p == juce::Identifier());
+    }
+
+    void valueTreePropertyChanged (juce::ValueTree& t, const juce::Identifier& p) override { if (p != IDs::state && ! isGenerated (t, p)) markDirty(); }
+    void valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree&) override        { if (! isGenerated (parent)) markDirty(); }
+    void valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree&, int) override { if (! isGenerated (parent)) markDirty(); }
     void valueTreeChildOrderChanged (juce::ValueTree&, int, int) override              { markDirty(); }
 
     std::unique_ptr<juce::FileChooser> chooser;

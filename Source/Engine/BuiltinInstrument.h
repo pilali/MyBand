@@ -48,6 +48,21 @@ public:
         float subLevel = 0.0f;         // sous-oscillateur (une octave plus bas)
         float gain = 0.25f;
         bool keyTrackedDecay = false;  // piano : les aigus s'éteignent plus vite
+
+        /** Réglages d'un kit de batterie synthétisé (mapping General MIDI). */
+        struct DrumKit
+        {
+            float kickPitch = 55, kickSweep = 140, kickSweepRate = 35, kickDecay = 7, kickClick = 0.25f, kickDrive = 1.5f;
+            float snarePitch = 190, snareToneDecay = 18, snareNoiseDecay = 13, snareNoiseCut = 7000,
+                  snareTone = 0.6f, snareNoise = 0.9f, snareAttack = 0;           // snareAttack > 0 : balais
+            float hatCut = 7000, hatClosedDecay = 60, hatOpenDecay = 7, hatMetallic = 0, hatLevel = 0.7f;
+            float tomScale = 1, tomDecay = 8;
+            float cymbalCut = 4000, crashDecay = 2.5f, rideDecay = 4, cymbalLevel = 1;
+            float clapCut = 1800, clapLevel = 1.6f;
+            float lofi = 0, toneCut = 20000;
+        };
+
+        DrumKit kit;
     };
 
     static Params paramsForPreset (const juce::String& presetName);
@@ -55,7 +70,9 @@ public:
 private:
     juce::String presetName;
     Params params;
-    juce::Synthesiser synth;
+    std::unique_ptr<juce::Synthesiser> synth;
+    float toneState[2] {}, held[2] {};
+    int holdCounter = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BuiltinInstrument)
 };
