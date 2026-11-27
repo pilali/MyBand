@@ -108,7 +108,7 @@ MainComponent::MainComponent (AppContext& c)
         ctx.edit.selectTrack (first[IDs::id]);
 
     setWantsKeyboardFocus (true);
-    setBottom (Bottom::keyboard);
+    setBottom (Bottom::none);   // volet inférieur fermé à l'ouverture
     setSize (1280, 820);
     startTimerHz (20);
 }
@@ -204,6 +204,16 @@ bool MainComponent::keyPressed (const KeyPress& key)
     const auto c = CharacterFunctions::toLowerCase (key.getTextCharacter());
     const int code = key.getKeyCode();
 
+    // volet clavier ouvert : les touches de lettres jouent des notes (et ne déclenchent plus les raccourcis)
+    if (bottom == Bottom::keyboard && keyboardPanel.handleKeyPress (key))
+        return true;
+
+    if (bottom == Bottom::keyboard && key == KeyPress::escapeKey)
+    {
+        setBottom (Bottom::none);
+        return true;
+    }
+
     if (cmd)
     {
         if (code == 'Z' || c == 'z') { if (mods.isShiftDown()) p.undo.redo(); else p.undo.undo(); return true; }
@@ -257,6 +267,13 @@ bool MainComponent::keyPressed (const KeyPress& key)
         default: break;
     }
 
+    return false;
+}
+
+bool MainComponent::keyStateChanged (bool isKeyDown)
+{
+    if (! isKeyDown)
+        keyboardPanel.handleKeyStateChanged();
     return false;
 }
 
@@ -353,7 +370,8 @@ void MainComponent::showSettingsMenu()
                 "Formats de plugins pris en charge : " + ctx.plugins.getFormatsDescription() + "\n\n"
                 "Raccourcis : Espace = lecture/stop, R = enregistrer, Entrée = début,\n"_u
                 "C = cycle, K = métronome, L = boucles, E = éditeur, B = réglages de piste,\n"_u
-                "P = clavier, Suppr = supprimer la région, Cmd+D = dupliquer,\n"_u
+                "P = clavier (Échap pour le fermer), Suppr = supprimer la région, Cmd+D = dupliquer,\n"_u
+                "Clavier ouvert : Q à M = Do à Mi, Z E T Y U O P = dièses, W / X = octave,\n"_u
                 "Cmd+T = couper à la tête de lecture, Cmd+Z / Cmd+Maj+Z = annuler / rétablir.\n\n"_u
                 "Licence : AGPLv3. Construit avec JUCE.");
     });

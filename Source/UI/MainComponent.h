@@ -24,6 +24,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
 
     /** Appelé à la fermeture : propose d'enregistrer. `onDone(true)` si on peut quitter. */
     void askToSaveIfNeeded (std::function<void (bool canContinue)> onDone);
@@ -51,7 +52,7 @@ private:
     juce::TooltipWindow tooltips { this, 600 };
 
     enum class Bottom { none, keyboard, editor, inspector };
-    Bottom bottom = Bottom::keyboard;
+    Bottom bottom = Bottom::none;
     bool loopsVisible = false;
     bool dirty = false;
 

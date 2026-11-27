@@ -373,33 +373,47 @@ void TrackInspector::resized()
 }
 
 //==============================================================================
+namespace
+{
+    // clavier de l'ordinateur (AZERTY) : caractère → demi-tons au-dessus du Do le plus grave affiché
+    int semitoneForKey (juce_wchar c)
+    {
+        switch (c)
+        {
+            case 'q': return 0;   case 'z': return 1;   case 's': return 2;   case 'e': return 3;
+            case 'd': return 4;   case 'f': return 5;   case 't': return 6;   case 'g': return 7;
+            case 'y': return 8;   case 'h': return 9;   case 'u': return 10;  case 'j': return 11;
+            case 'k': return 12;  case 'o': return 13;  case 'l': return 14;  case 'p': return 15;
+            case 'm': return 16;
+            default:  return -1;
+        }
+    }
+
+    String noteName (int note)
+    {
+        static const char* names[] = { "Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si" };
+        return String::fromUTF8 (names[note % 12]) + String (note / 12 - 1);   // Do central (60) = Do4
+    }
+
+    bool isBlack (int note)   { return MidiMessage::isMidiNoteBlack (note); }
+}
+
 KeyboardPanel::KeyboardPanel (AppContext& c)
     : ctx (c), keyboard (c.engine.keyboardState, MidiKeyboardComponent::horizontalKeyboard)
 {
-    keyboard.setAvailableRange (21, 108);
     keyboard.setOctaveForMiddleC (4);
-    keyboard.setLowestVisibleKey (baseOctave * 12 + 12);
-    keyboard.setKeyWidth (34.0f);
+    keyboard.setKeyWidth (keyWidth);
+    // pas de défilement interne : la plage affichée est réglée exactement par updateRange()
     keyboard.setScrollButtonsVisible (false);
     keyboard.setVelocity (0.8f, true);
-    keyboard.setKeyPressBaseOctave (baseOctave + 1);
     keyboard.setWantsKeyboardFocus (false);
+    keyboard.clearKeyMappings();   // le clavier de l'ordinateur est géré ici (AZERTY)
     addAndMakeVisible (keyboard);
 
-    octaveDown.onClick = [this]
-    {
-        baseOctave = jmax (0, baseOctave - 1);
-        keyboard.setLowestVisibleKey (baseOctave * 12 + 12);
-        keyboard.setKeyPressBaseOctave (baseOctave + 1);
-        updateInfo();
-    };
-    octaveUp.onClick = [this]
-    {
-        baseOctave = jmin (6, baseOctave + 1);
-        keyboard.setLowestVisibleKey (baseOctave * 12 + 12);
-        keyboard.setKeyPressBaseOctave (baseOctave + 1);
-        updateInfo();
-    };
+    octaveDown.onClick = [this] { setBaseOctave (baseOctave - 1); };
+    octaveUp.onClick = [this] { setBaseOctave (baseOctave + 1); };
+    octaveDown.setTooltip ("Une octave plus bas (touche W)");
+    octaveUp.setTooltip ("Une octave plus haut (touche X)");
 
     addAndMakeVisible (octaveDown);
     addAndMakeVisible (octaveUp);
@@ -413,7 +427,42 @@ KeyboardPanel::KeyboardPanel (AppContext& c)
 
 KeyboardPanel::~KeyboardPanel()
 {
+    releaseComputerKeys();
     ctx.edit.removeChangeListener (this);
+}
+
+void KeyboardPanel::setBaseOctave (int octave)
+{
+    octave = jlimit (0, 7, octave);
+    if (octave == baseOctave)
+        return;
+
+    releaseComputerKeys();   // une note tenue ne doit pas rester bloquée à l'ancienne hauteur
+    baseOctave = octave;
+    updateRange();
+    updateInfo();
+}
+
+void KeyboardPanel::updateRange()
+{
+    auto area = getLocalBounds().reduced (10, 6);
+    area.removeFromTop (36);
+
+    // autant de touches blanches que la largeur en contient, à partir du Do choisi
+    const int whiteKeys = jmax (7, (int) (area.getWidth() / keyWidth));
+    int last = lowestNote();
+    for (int whites = 1; whites < whiteKeys && last < 127; )
+        if (! isBlack (++last))
+            ++whites;
+
+    keyboard.setAvailableRange (lowestNote(), last);
+    keyboard.setLowestVisibleKey (lowestNote());
+
+    int used = 0;
+    for (int n = lowestNote(); n <= last; ++n)
+        used += isBlack (n) ? 0 : 1;
+
+    keyboard.setBounds (area.withSizeKeepingCentre (jmin (area.getWidth(), (int) std::ceil (used * keyWidth)), area.getHeight()));
 }
 
 void KeyboardPanel::updateInfo()
@@ -427,9 +476,72 @@ void KeyboardPanel::updateInfo()
         text = "« "_u + t[IDs::name].toString() + " » est une piste audio : sélectionnez une piste d'instrument pour jouer"_u;
     else
         text = t[IDs::name].toString() + "  —  "_u + PluginHost::getDisplayName (t.getChildWithName (IDs::INSTRUMENT))
-               + "   (octave " + String (baseOctave + 1) + ")";
+               + "   (à partir de "_u + noteName (lowestNote()) + ")";
 
     info.setText (text, dontSendNotification);
+    octaveDown.setEnabled (baseOctave > 0);
+    octaveUp.setEnabled (baseOctave < 7);
+}
+
+//==============================================================================
+bool KeyboardPanel::handleKeyPress (const KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+        return false;
+
+    const auto c = CharacterFunctions::toLowerCase (key.getTextCharacter());
+
+    if (c == 'w') { setBaseOctave (baseOctave - 1); return true; }
+    if (c == 'x') { setBaseOctave (baseOctave + 1); return true; }
+
+    const int semitone = semitoneForKey (c);
+    if (semitone < 0)
+        return false;
+
+    const int code = key.getKeyCode();
+    if (heldKeys.count (code) == 0)   // la répétition automatique d'une touche tenue ne rejoue pas la note
+    {
+        const int note = jmin (127, lowestNote() + semitone);
+        heldKeys[code] = note;
+        ctx.engine.keyboardState.noteOn (1, note, 0.8f);
+        startTimerHz (20);   // filet de sécurité : relâchement manqué (perte du focus…)
+    }
+
+    return true;
+}
+
+void KeyboardPanel::handleKeyStateChanged()
+{
+    for (auto it = heldKeys.begin(); it != heldKeys.end();)
+    {
+        if (KeyPress::isKeyCurrentlyDown (it->first))
+        {
+            ++it;
+            continue;
+        }
+
+        ctx.engine.keyboardState.noteOff (1, it->second, 0.0f);
+        it = heldKeys.erase (it);
+    }
+
+    if (heldKeys.empty())
+        stopTimer();
+}
+
+void KeyboardPanel::releaseComputerKeys()
+{
+    for (auto& [code, note] : heldKeys)
+        ctx.engine.keyboardState.noteOff (1, note, 0.0f);
+
+    heldKeys.clear();
+    stopTimer();
+}
+
+void KeyboardPanel::visibilityChanged()
+{
+    if (! isVisible())
+        releaseComputerKeys();
 }
 
 void KeyboardPanel::paint (Graphics& g)
@@ -444,10 +556,6 @@ void KeyboardPanel::resized()
     octaveDown.setBounds (top.removeFromLeft (100));
     octaveUp.setBounds (top.removeFromRight (100));
     info.setBounds (top);
-    r.removeFromTop (6);
 
-    // touches assez larges pour couvrir la largeur disponible (≈ 2 octaves et demie)
-    keyboard.setKeyWidth (jmax (24.0f, r.getWidth() / 22.0f));
-    keyboard.setBounds (r);
-    keyboard.setLowestVisibleKey (baseOctave * 12 + 12);
+    updateRange();
 }

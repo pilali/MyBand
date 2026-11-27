@@ -10,7 +10,7 @@
 - **Batteur virtuel** : 7 batteurs aux styles différents (pop rock, funk, hip-hop, électro, jazz, ballade, hard rock) qui jouent automatiquement des régions de batterie, et 6 kits acoustiques ou électroniques. Voir plus bas.
 - **Bibliothèque de boucles** : catégories, recherche, pré-écoute au tempo du morceau, glisser-déposer. Les boucles audio sont calées sur le tempo et les boucles MIDI importées en notes éditables. Les Apple Loops installées peuvent être ajoutées.
 - **Piano roll** classique : crayon, déplacement, redimensionnement, sélection rectangle, quantification, vélocité, transposition
-- **Clavier à l'écran** façon « Touch Instrument » et entrée MIDI matérielle
+- **Clavier à l'écran** façon « Touch Instrument » et entrée MIDI matérielle. Volet ouvert, le clavier de l'ordinateur joue aussi (AZERTY) : Q à M = Do à Mi, Z E T Y U O P = dièses, W / X = octave − / +, Échap ferme le volet
 - Régions **bouclables** (on les étire pour les répéter), coupe, duplication, décalage
 - **Parties du morceau**, comme dans GarageBand iOS : un morceau commence par une partie de 8 mesures. Le bouton **+** au bout de la règle ouvre le panneau des parties : longueur de chacune, ajout, duplication et suppression (avec leur contenu), réorganisation par glisser-déposer. Choisir une partie fait tourner la lecture en boucle sur elle ; « Toutes les parties » joue le morceau entier. La dernière partie s'allonge d'elle-même quand on enregistre ou dépose du contenu au-delà.
 - Cycle, métronome, envois **réverbération** et **écho** par piste, mute/solo, panoramique
