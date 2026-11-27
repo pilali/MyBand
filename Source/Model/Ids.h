@@ -73,6 +73,7 @@ namespace IDs
     MYBAND_ID (desc)
     MYBAND_ID (state)
     MYBAND_ID (bypass)
+    MYBAND_ID (pluginFiles)
 
     // Batteur virtuel (propriétés d'une région de batteur et de sa piste)
     MYBAND_ID (drummer)

@@ -191,7 +191,80 @@ std::unique_ptr<AudioProcessor> PluginHost::createProcessor (const ValueTree& no
 
     proc->setRateAndBufferSizeDetails (sampleRate, blockSize);
     proc->prepareToPlay (sampleRate, blockSize);
+
+    // Fichiers choisis pour les paramètres fichier (modèles, IR…), renvoyés après prepareToPlay :
+    // JUCE y recrée l'instance LV2, ce qui perdrait les messages envoyés avant.
+    const auto folder = getPluginFilesFolder != nullptr ? getPluginFilesFolder() : File();
+    for (auto& [uri, file] : getPluginFiles (node, folder))
+        if (file.existsAsFile())
+            ModGui::sendPathParameter (*proc, uri, file);
+
     return proc;
+}
+
+//==============================================================================
+std::map<String, File> PluginHost::getPluginFiles (const ValueTree& node, const File& folder)
+{
+    std::map<String, File> result;
+
+    const auto files = JSON::parse (node[IDs::pluginFiles].toString());
+
+    if (auto* obj = files.getDynamicObject())
+    {
+        for (auto& p : obj->getProperties())
+        {
+            const auto path = p.value.toString();
+            result[p.name.toString()] = File::isAbsolutePath (path) ? File (path) : folder.getChildFile (path);
+        }
+    }
+
+    return result;
+}
+
+File PluginHost::importPluginFile (ValueTree node, const String& uri, const File& source)
+{
+    const auto folder = getPluginFilesFolder != nullptr ? getPluginFilesFolder() : File();
+    auto dest = source;
+
+    if (folder != File() && ! source.isAChildOf (folder))
+    {
+        folder.createDirectory();
+        dest = folder.getChildFile (source.getFileName());
+
+        if (dest.existsAsFile() && ! dest.hasIdenticalContentTo (source))
+            dest = dest.getNonexistentSibling();
+
+        if (! dest.existsAsFile() && ! source.copyFileTo (dest))
+            dest = source;   // copie impossible : on garde le fichier d'origine
+    }
+
+    DynamicObject::Ptr obj = JSON::parse (node[IDs::pluginFiles].toString()).getDynamicObject();
+    if (obj == nullptr)
+        obj = new DynamicObject();
+
+    const auto stored = folder != File() && dest.isAChildOf (folder)
+                          ? dest.getRelativePathFrom (folder).replaceCharacter ('\\', '/')
+                          : dest.getFullPathName();
+
+    obj->setProperty (uri, stored);
+    node.setProperty (IDs::pluginFiles, JSON::toString (var (obj.get()), true), nullptr);
+    return dest;
+}
+
+ModGui::EditorContext PluginHost::makeEditorContext (ValueTree node, UndoManager* undo)
+{
+    ModGui::EditorContext ctx;
+
+    if (node.hasType (IDs::PLUGIN))
+    {
+        // le footswitch des interfaces modgui commande le bypass de l'effet
+        ctx.getBypass = [node] { return (bool) node[IDs::bypass]; };
+        ctx.setBypass = [node, undo] (bool b) mutable { node.setProperty (IDs::bypass, b, undo); };
+    }
+
+    ctx.getFilesFolder = [this] { return getPluginFilesFolder != nullptr ? getPluginFilesFolder() : File(); };
+    ctx.importFile = [this, node] (const String& uri, const File& f) { return importPluginFile (node, uri, f); };
+    return ctx;
 }
 
 Array<PluginDescription> PluginHost::getInstruments() const
@@ -269,8 +342,8 @@ namespace
     class EditorHost : public Component
     {
     public:
-        EditorHost (AudioProcessor& p, PluginWindows::BypassAccess b)
-            : processor (p), bypass (std::move (b)),
+        EditorHost (AudioProcessor& p, ModGui::EditorContext c)
+            : processor (p), context (std::move (c)),
               hasModGui (ModGui::isSupported() && ModGui::hasModGui (p))
         {
             if (hasModGui)
@@ -314,7 +387,7 @@ namespace
 
     private:
         AudioProcessor& processor;
-        PluginWindows::BypassAccess bypass;
+        ModGui::EditorContext context;
         const bool hasModGui;
         bool showingModGui = false, updatingLayout = false;
         TextButton switchButton;
@@ -326,7 +399,7 @@ namespace
             editor = nullptr;
 
             if (modGui)
-                editor = ModGui::createEditor (processor, bypass.get, bypass.set);
+                editor = ModGui::createEditor (processor, context);
 
             if (editor == nullptr)
             {
@@ -357,11 +430,11 @@ namespace
     class PluginWindow : public DocumentWindow
     {
     public:
-        PluginWindow (AudioProcessor* p, const String& title, PluginWindows::BypassAccess bypass)
+        PluginWindow (AudioProcessor* p, const String& title, ModGui::EditorContext context)
             : DocumentWindow (title, Colour (0xff2c2c2e), DocumentWindow::closeButton),
               processor (p)
         {
-            auto* host = new EditorHost (*processor, std::move (bypass));
+            auto* host = new EditorHost (*processor, std::move (context));
             setContentOwned (host, true);
             setUsingNativeTitleBar (true);
             setResizable (host->isResizable(), false);
@@ -395,7 +468,7 @@ namespace
     }
 }
 
-void PluginWindows::show (AudioProcessor* processor, const String& title, BypassAccess bypass)
+void PluginWindows::show (AudioProcessor* processor, const String& title, ModGui::EditorContext context)
 {
     if (processor == nullptr)
         return;
@@ -409,7 +482,7 @@ void PluginWindows::show (AudioProcessor* processor, const String& title, Bypass
         }
     }
 
-    getWindows().add (new PluginWindow (processor, title, std::move (bypass)));
+    getWindows().add (new PluginWindow (processor, title, std::move (context)));
 }
 
 void PluginWindows::closeFor (AudioProcessor* processor)

@@ -40,10 +40,8 @@ function loadFileTypesList(parameter, dummy, callback) {
         return
     }
     $.ajax({
-        url: '/files/list',
-        data: {
-            'types': parameter.fileTypes.join(","),
-        },
+        // MyBand : les types passent dans le chemin (les paramètres d'URL ne sont pas transmis à l'hôte)
+        url: '/files/list/' + parameter.fileTypes.join(","),
         success: function (data) {
             parameter.files = files.concat(data.files)
             parameter.path = true

@@ -50,6 +50,10 @@ Les dossiers LV2 du dernier scan (et `LV2_PATH`) sont rechargés au démarrage :
 
 Une interface modgui est affichée dans un `WebBrowserComponent`. `ModGui` lit la description du plugin avec son propre monde lilv et la sert au format JSON de mod-ui (`/effect/get`), avec les fichiers du modgui (`/effect/file/…`, `/resources/…`) et les fichiers embarqués de `Resources/modgui`. La page (`myband/bridge.js`) instancie la classe `GUI` de modgui.js et échange des événements avec l'éditeur : les changements de contrôles deviennent des valeurs de paramètres JUCE (identifiant `sym:<symbole>`, ou `des:<uri>` pour les paramètres patch), et l'éditeur renvoie à la page, 30 fois par seconde, les valeurs modifiées ailleurs.
 
+L'éditeur se branche aussi sur le plugin comme une interface LV2 (`LV2PluginFormat::attachExternalUi`, ajouté à JUCE par `patches/`) : il reçoit les valeurs des ports de sortie (afficheurs) et les `patch:Set` du plugin, et lui écrit des messages patch sur son port atom de contrôle (paramètres fichier `atom:Path`).
+
+Fichiers des plugins : un fichier choisi est copié dans `Project::getPluginFilesFolder()` (« <morceau> - Fichiers ») et mémorisé dans la propriété `pluginFiles` du nœud du plugin (JSON uri → chemin relatif à ce dossier). `PluginHost::createProcessor` le renvoie au plugin après `prepareToPlay`, et `Project::saveTo` recopie ces fichiers quand le morceau change de dossier.
+
 ## Batteur virtuel
 
 Une région de batteur est une région MIDI qui porte la propriété `drummer` et ses réglages (`complexity`, `loudness`, `fills`, `swing`, `feel`, `humanize`, `percussion`, `cymbal`, `seed`). `DrummerManager` régénère ses notes dès qu'un réglage, la position, la longueur, le tempo ou la signature change. Les notes sont écrites hors de l'`UndoManager` : la génération est déterministe, donc annuler un réglage redonne le même jeu.

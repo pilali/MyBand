@@ -3,9 +3,14 @@
 
 #if JUCE_PLUGINHOST_LV2
  #include <lilv/lilv.h>
+ #include <lv2/atom/atom.h>
+ #include <lv2/atom/forge.h>
+ #include <lv2/atom/util.h>
+ #include <lv2/patch/patch.h>
 #endif
 
-#if JUCE_WEB_BROWSER && JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE && JUCE_PLUGINHOST_LV2 && ! JUCE_WINDOWS
+// Windows : il faut WebView2 (JUCE_USE_WIN_WEBVIEW2), activé par CMake quand le paquet est trouvé
+#if JUCE_WEB_BROWSER && JUCE_WEB_BROWSER_RESOURCE_PROVIDER_AVAILABLE && JUCE_PLUGINHOST_LV2
  #define MYBAND_MODGUI 1
  #include <ModGuiData.h>
 #else
@@ -133,6 +138,10 @@ namespace
         String effectJson;
         std::vector<PortConversion> controlInputs;
         std::vector<ParameterConversion> parameters;
+        std::map<uint32_t, String> controlOutputs;   // index → symbol
+        int controlAtomPort = -1;                    // port atom qui reçoit les messages patch
+        bool hasModGui = false;
+        std::map<String, String> pathParameters;     // uri → types de fichiers MOD (ex. "aidadspmodel")
     };
 
     //==============================================================================
@@ -253,12 +262,11 @@ namespace
                 }
             });
 
-            if (gui == nullptr)
-                return nullptr;
-
+            // Les plugins sans modgui sont décrits aussi : MyBand leur renvoie leurs fichiers
             auto info = std::make_shared<Info>();
             info->uri = uri;
             info->resourcesDirectory = resources;
+            info->hasModGui = gui != nullptr;
 
             auto effect = std::make_unique<DynamicObject>();
             effect->setProperty ("valid", true);
@@ -296,7 +304,7 @@ namespace
                 effect->setProperty ("author", var (author.release()));
             }
 
-            effect->setProperty ("gui", buildGui (gui, *info));
+            effect->setProperty ("gui", gui != nullptr ? buildGui (gui, *info) : var (new DynamicObject()));
             effect->setProperty ("ports", buildPorts (plugin, *info));
             effect->setProperty ("parameters", buildParameters (plugin, *info));
             effect->setProperty ("presets", buildPresets (plugin));
@@ -468,6 +476,7 @@ namespace
             };
 
             auto midiNode = uriNode (midiEvent);
+            int controlAtomScore = 0;
             const auto numPorts = lilv_plugin_get_num_ports (plugin);
 
             for (uint32_t i = 0; i < numPorts; ++i)
@@ -486,6 +495,22 @@ namespace
                 else if (isA (port, modNs, "CVPort"))        kind = cv;
                 else if (isA (port, atomNs, "AtomPort") && lilv_port_supports_event (plugin, port, midiNode.get()))
                     kind = midi;
+
+                // Port atom de contrôle : celui désigné lv2:control, sinon le premier port atom
+                // d'entrée qui accepte les messages patch, sinon le premier port atom d'entrée.
+                if (isInput && isA (port, atomNs, "AtomPort"))
+                {
+                    auto patchMessage = uriNode (patchNs, "Message");
+                    const auto designation = portValue (plugin, port, lv2Core, "designation").toString();
+                    const int score = designation == String (lv2Core) + "control" ? 3
+                                    : lilv_port_supports_event (plugin, port, patchMessage.get()) ? 2 : 1;
+
+                    if (score > controlAtomScore)
+                    {
+                        controlAtomScore = score;
+                        info.controlAtomPort = (int) i;
+                    }
+                }
 
                 if (kind < 0)
                     continue;
@@ -602,6 +627,9 @@ namespace
                 obj->setProperty ("scalePoints", scalePoints);
                 obj->setProperty ("units", kind == control ? buildUnits (plugin, port) : buildEmptyUnits());
 
+                if (kind == control && isOutput)
+                    info.controlOutputs[i] = symbol;
+
                 lists[kind][isInput ? 0 : 1].add (var (obj.release()));
             }
 
@@ -677,6 +705,9 @@ namespace
                             fileTypes.add (t.trim());
                     obj->setProperty ("fileTypes", fileTypes);
 
+                    if (writable && rangeUri == String (atomNs) + "Path")
+                        info.pathParameters[uri] = asString (worldGet (p, modNs, "fileTypes").get());
+
                     auto ranges = std::make_unique<DynamicObject>();
                     const bool numeric = rangeUri.startsWith (atomNs)
                                           && StringArray { "Float", "Double", "Int", "Long", "Bool" }
@@ -730,6 +761,7 @@ namespace
         }
     };
 
+
     String getLv2Uri (AudioProcessor& processor)
     {
         if (auto* instance = dynamic_cast<AudioPluginInstance*> (&processor))
@@ -740,6 +772,255 @@ namespace
         }
 
         return {};
+    }
+
+    //==============================================================================
+    // Messages patch (patch:Set / patch:Get) échangés avec le plugin
+
+    /** LV2_URID_Map qui passe par la table de l'instance JUCE. */
+    struct UridMap
+    {
+        explicit UridMap (AudioPluginInstance& p) : instance (p)
+        {
+            map.handle = this;
+            map.map = [] (LV2_URID_Map_Handle h, const char* uri) -> LV2_URID
+            {
+                return LV2PluginFormat::mapUri (static_cast<UridMap*> (h)->instance, uri);
+            };
+        }
+
+        LV2_URID operator() (const char* uri) { return map.map (map.handle, uri); }
+
+        AudioPluginInstance& instance;
+        LV2_URID_Map map {};
+    };
+
+    using ValueWriter = std::function<void (LV2_Atom_Forge&)>;
+
+    /** Écrit un objet patch (patch:Set avec valeur, ou patch:Get sans) sur le port de contrôle. */
+    bool writePatch (AudioPluginInstance& p, int port, const char* otype, const String& property, const ValueWriter& writeValue)
+    {
+        if (port < 0)
+            return false;
+
+        UridMap urids (p);
+        std::vector<uint8_t> buffer (65536);
+
+        LV2_Atom_Forge forge;
+        lv2_atom_forge_init (&forge, &urids.map);
+        lv2_atom_forge_set_buffer (&forge, buffer.data(), buffer.size());
+
+        LV2_Atom_Forge_Frame frame;
+        if (lv2_atom_forge_object (&forge, &frame, 0, urids (otype)) == 0)
+            return false;
+
+        lv2_atom_forge_key (&forge, urids (LV2_PATCH__property));
+        lv2_atom_forge_urid (&forge, urids (property.toRawUTF8()));
+
+        if (writeValue != nullptr)
+        {
+            lv2_atom_forge_key (&forge, urids (LV2_PATCH__value));
+            writeValue (forge);
+        }
+
+        lv2_atom_forge_pop (&forge, &frame);
+
+        const auto* atom = reinterpret_cast<const LV2_Atom*> (buffer.data());
+        return LV2PluginFormat::writeToPort (p, (uint32_t) port, lv2_atom_total_size (atom),
+                                             urids (LV2_ATOM__eventTransfer), buffer.data());
+    }
+
+    bool writePathPatch (AudioPluginInstance& p, int port, const String& property, const File& file)
+    {
+        const auto path = file.getFullPathName();
+        return writePatch (p, port, LV2_PATCH__Set, property, [&] (LV2_Atom_Forge& forge)
+        {
+            lv2_atom_forge_path (&forge, path.toRawUTF8(), (uint32_t) path.getNumBytesAsUTF8());
+        });
+    }
+
+    /** Valeur d'un patch:Set envoyé par le plugin, au format des types de modgui.js. */
+    struct PatchValue
+    {
+        String property;
+        String type;    // 'p' chemin, 's' texte, 'u' URI, 'f' float, 'g' double, 'i' int, 'l' long, 'b' booléen
+        var value;
+    };
+
+    std::optional<PatchValue> readPatchSet (AudioPluginInstance& p, const void* data, uint32_t size)
+    {
+        if (size < sizeof (LV2_Atom))
+            return std::nullopt;
+
+        const auto* atom = static_cast<const LV2_Atom*> (data);
+
+        if (lv2_atom_total_size (atom) > size)
+            return std::nullopt;
+
+        UridMap urids (p);
+
+        if (atom->type != urids (LV2_ATOM__Object) && atom->type != urids (LV2_ATOM__Resource)
+             && atom->type != urids (LV2_ATOM__Blank))
+            return std::nullopt;
+
+        const auto* object = reinterpret_cast<const LV2_Atom_Object*> (atom);
+
+        if (object->body.otype != urids (LV2_PATCH__Set))
+            return std::nullopt;
+
+        const LV2_Atom* property = nullptr;
+        const LV2_Atom* value = nullptr;
+        lv2_atom_object_get (object, urids (LV2_PATCH__property), &property, urids (LV2_PATCH__value), &value, 0);
+
+        if (property == nullptr || value == nullptr || property->type != urids (LV2_ATOM__URID))
+            return std::nullopt;
+
+        PatchValue result;
+        result.property = LV2PluginFormat::unmapUri (p, reinterpret_cast<const LV2_Atom_URID*> (property)->body);
+
+        const auto* body = LV2_ATOM_BODY_CONST (value);
+        const auto type = value->type;
+
+        auto text = [&]
+        {
+            const auto* chars = static_cast<const char*> (body);
+            return String::fromUTF8 (chars, (int) strnlen (chars, value->size));
+        };
+
+        if      (type == urids (LV2_ATOM__Path))                                { result.type = "p"; result.value = text(); }
+        else if (type == urids (LV2_ATOM__String))                              { result.type = "s"; result.value = text(); }
+        else if (type == urids (LV2_ATOM__URI))                                 { result.type = "u"; result.value = text(); }
+        else if (type == urids (LV2_ATOM__Float)  && value->size >= 4)          { result.type = "f"; result.value = readUnaligned<float>   (body); }
+        else if (type == urids (LV2_ATOM__Double) && value->size >= 8)          { result.type = "g"; result.value = readUnaligned<double>  (body); }
+        else if (type == urids (LV2_ATOM__Int)    && value->size >= 4)          { result.type = "i"; result.value = readUnaligned<int32_t> (body); }
+        else if (type == urids (LV2_ATOM__Long)   && value->size >= 8)          { result.type = "l"; result.value = (int64) readUnaligned<int64_t> (body); }
+        else if (type == urids (LV2_ATOM__Bool)   && value->size >= 4)          { result.type = "b"; result.value = readUnaligned<int32_t> (body) != 0 ? 1 : 0; }
+        else return std::nullopt;
+
+        return result;
+    }
+
+    //==============================================================================
+    // Fichiers des plugins (types de fichiers de MOD et dossiers « user-files »)
+
+    struct FileType
+    {
+        const char* type;
+        const char* folder;      // sous-dossier des user-files de MOD
+        StringArray extensions;  // vide : toutes
+    };
+
+    const std::vector<FileType>& getFileTypes()
+    {
+        static const StringArray audio { ".aif", ".aifc", ".aiff", ".au", ".bwf", ".flac", ".oga", ".ogg", ".opus",
+                                         ".w64", ".wav", ".mp3", ".aac", ".m4a", ".wma" };
+        static const StringArray hqAudio { ".aif", ".aifc", ".aiff", ".flac", ".w64", ".wav" };
+
+        static const std::vector<FileType> types
+        {
+            { "audioloop",      "Audio Loops",          audio },
+            { "audiorecording", "Audio Recordings",     audio },
+            { "audiosample",    "Audio Samples",        audio },
+            { "audiotrack",     "Audio Tracks",         audio },
+            { "cabsim",         "Speaker Cabinets IRs", hqAudio },
+            { "h2drumkit",      "Hydrogen Drumkits",    { ".h2drumkit" } },
+            { "ir",             "Reverb IRs",           hqAudio },
+            { "midiclip",       "MIDI Clips",           { ".mid", ".midi" } },
+            { "midisong",       "MIDI Songs",           { ".mid", ".midi" } },
+            { "sf2",            "SF2 Instruments",      { ".sf2", ".sf3" } },
+            { "sfz",            "SFZ Instruments",      { ".sfz" } },
+            { "aidadspmodel",   "Aida DSP Models",      { ".aidax", ".json" } },
+            { "nammodel",       "NAM Models",           { ".nam" } },
+        };
+
+        return types;
+    }
+
+    /** Dossiers « user-files » d'une installation MOD (MODEP, mod-desktop…) présents sur la machine. */
+    Array<File> getModUserFilesFolders()
+    {
+        Array<File> result;
+
+        auto add = [&] (const File& f)
+        {
+            if (f.isDirectory() && ! result.contains (f))
+                result.add (f);
+        };
+
+        const auto env = SystemStats::getEnvironmentVariable ("MOD_USER_FILES_DIR", {});
+        if (env.isNotEmpty())
+            add (File (env));
+
+       #if JUCE_LINUX
+        add (File ("/var/modep/user-files"));
+        add (File ("/data/user-files"));
+       #endif
+        add (File::getSpecialLocation (File::userDocumentsDirectory).getChildFile ("MOD Desktop").getChildFile ("user-files"));
+        return result;
+    }
+
+    StringArray extensionsForTypes (const StringArray& types)
+    {
+        StringArray exts;
+
+        for (auto& t : types)
+            for (auto& ft : getFileTypes())
+                if (t == ft.type)
+                    exts.addArray (ft.extensions);
+
+        exts.removeDuplicates (true);
+        return exts;
+    }
+
+    /** Réponse de /files/list au format de mod-ui : fichiers du projet d'abord, puis ceux de MOD. */
+    var listFiles (const String& typesCsv, const File& projectFolder)
+    {
+        const auto types = StringArray::fromTokens (typesCsv, ",", {});
+        const auto exts = extensionsForTypes (types);
+        Array<var> files;
+        StringArray seen;
+
+        auto scan = [&] (const File& dir, const String& filetype)
+        {
+            if (! dir.isDirectory())
+                return;
+
+            auto found = dir.findChildFiles (File::findFiles, true);
+            found.sort();
+
+            for (auto& f : found)
+            {
+                if (f.getFileName().startsWithChar ('.'))
+                    continue;
+
+                if (exts.size() > 0 && ! exts.contains (f.getFileExtension().toLowerCase()))
+                    continue;
+
+                if (seen.contains (f.getFullPathName()))
+                    continue;
+
+                seen.add (f.getFullPathName());
+
+                auto obj = std::make_unique<DynamicObject>();
+                obj->setProperty ("fullname", f.getFullPathName());
+                obj->setProperty ("basename", f.getFileName());
+                obj->setProperty ("filetype", filetype);
+                files.add (var (obj.release()));
+            }
+        };
+
+        scan (projectFolder, types[0]);
+
+        for (auto& root : getModUserFilesFolders())
+            for (auto& t : types)
+                for (auto& ft : getFileTypes())
+                    if (t == ft.type)
+                        scan (root.getChildFile (ft.folder), t);
+
+        auto result = std::make_unique<DynamicObject>();
+        result->setProperty ("ok", true);
+        result->setProperty ("files", files);
+        return var (result.release());
     }
 }
 #endif
@@ -797,13 +1078,18 @@ namespace
         return "application/octet-stream";
     }
 
-    WebBrowserComponent::Resource makeResource (const MemoryBlock& mb, const String& mime)
+    WebBrowserComponent::Resource makeResource (const void* data, size_t size, const String& mime)
     {
         WebBrowserComponent::Resource r;
-        r.data.resize (mb.getSize());
-        std::memcpy (r.data.data(), mb.getData(), mb.getSize());
+        r.data.resize (size);
+        std::memcpy (r.data.data(), data, size);
         r.mimeType = mime;
         return r;
+    }
+
+    WebBrowserComponent::Resource makeResource (const String& text, const String& mime)
+    {
+        return makeResource (text.toRawUTF8(), text.getNumBytesAsUTF8(), mime);
     }
 
     std::optional<WebBrowserComponent::Resource> fileResource (const File& f, const String& mime = {})
@@ -815,7 +1101,7 @@ namespace
         if (! f.loadFileAsData (mb))
             return std::nullopt;
 
-        return makeResource (mb, mime.isNotEmpty() ? mime : mimeTypeFor (f.getFileName()));
+        return makeResource (mb.getData(), mb.getSize(), mime.isNotEmpty() ? mime : mimeTypeFor (f.getFileName()));
     }
 
     /** Fichier `relative` du dossier `root`, sans permettre d'en sortir. */
@@ -825,7 +1111,17 @@ namespace
         return f.isAChildOf (root) ? f : File();
     }
 
-    std::optional<WebBrowserComponent::Resource> serve (const Info& info, const String& rawPath)
+    /** Dossier des fichiers du projet, lu par le fournisseur de ressources (autre thread possible). */
+    struct SharedFolder
+    {
+        void set (const File& f)  { const ScopedLock sl (lock); folder = f; }
+        File get() const          { const ScopedLock sl (lock); return folder; }
+
+        CriticalSection lock;
+        File folder;
+    };
+
+    std::optional<WebBrowserComponent::Resource> serve (const Info& info, const SharedFolder& projectFolder, const String& rawPath)
     {
         auto path = URL::removeEscapeChars (rawPath.upToFirstOccurrenceOf ("?", false, false));
 
@@ -833,10 +1129,13 @@ namespace
             path = "/myband/host.html";
 
         if (path == "/effect/get")
-        {
-            MemoryBlock mb (info.effectJson.toRawUTF8(), info.effectJson.getNumBytesAsUTF8());
-            return makeResource (mb, "application/json");
-        }
+            return makeResource (info.effectJson, "application/json");
+
+        // modgui.js (modifié) y met les types de fichiers : /files/list/<type1,type2>
+        if (path.startsWith ("/files/list/"))
+            return makeResource (JSON::toString (listFiles (path.fromFirstOccurrenceOf ("/files/list/", false, false),
+                                                            projectFolder.get()), true),
+                                 "application/json");
 
         if (path.startsWith ("/effect/file/custom/"))
             return fileResource (childFile (info.resourcesDirectory, path.fromFirstOccurrenceOf ("/effect/file/custom/", false, false)));
@@ -863,22 +1162,22 @@ namespace
         }
 
         if (auto mb = EmbeddedFiles::get().read (path.substring (1)))
-            return makeResource (*mb, mimeTypeFor (path));
+            return makeResource (mb->getData(), mb->getSize(), mimeTypeFor (path));
 
         return std::nullopt;
     }
 
     //==============================================================================
     class ModGuiEditor : public AudioProcessorEditor,
-                         private Timer
+                         private Timer,
+                         private LV2PluginFormat::ExternalUi
     {
     public:
-        ModGuiEditor (AudioProcessor& p, std::shared_ptr<const Info> infoIn,
-                      std::function<bool()> getBypassIn, std::function<void (bool)> setBypassIn)
+        ModGuiEditor (AudioPluginInstance& p, std::shared_ptr<const Info> infoIn, ModGui::EditorContext ctx)
             : AudioProcessorEditor (p),
+              instance (p),
               info (std::move (infoIn)),
-              getBypass (std::move (getBypassIn)),
-              setBypass (std::move (setBypassIn)),
+              context (std::move (ctx)),
               browser (makeOptions())
         {
             for (auto* param : p.getParameters())
@@ -893,6 +1192,7 @@ namespace
                 }
             }
 
+            updateFilesFolder();
             addAndMakeVisible (browser);
             setSize (480, 320);
             browser.goToURL (WebBrowserComponent::getResourceProviderRoot());
@@ -901,6 +1201,7 @@ namespace
         ~ModGuiEditor() override
         {
             stopTimer();
+            LV2PluginFormat::detachExternalUi (instance, *this);
         }
 
         void resized() override
@@ -909,29 +1210,68 @@ namespace
         }
 
     private:
+        AudioPluginInstance& instance;
         std::shared_ptr<const Info> info;
-        std::function<bool()> getBypass;
-        std::function<void (bool)> setBypass;
+        ModGui::EditorContext context;
+        std::shared_ptr<SharedFolder> filesFolder = std::make_shared<SharedFolder>();
         std::map<String, AudioProcessorParameter*> portParams, patchParams;
         std::map<String, float> lastSent;
+        std::map<uint32_t, float> lastOutputs;
+        std::unique_ptr<FileChooser> chooser;
         bool ready = false;
         WebBrowserComponent browser;
 
         WebBrowserComponent::Options makeOptions()
         {
             auto infoCopy = info;
+            auto folder = filesFolder;
 
-            return WebBrowserComponent::Options{}
+            auto options = WebBrowserComponent::Options{}
                 .withNativeIntegrationEnabled()
                 .withKeepPageLoadedWhenBrowserIsHidden()
                 .withInitialisationData ("sampleRate", processor.getSampleRate() > 0 ? processor.getSampleRate() : 48000.0)
-                .withInitialisationData ("bypassed", getBypass != nullptr && getBypass())
-                .withResourceProvider ([infoCopy] (const String& path) { return serve (*infoCopy, path); })
+                .withInitialisationData ("bypassed", context.getBypass != nullptr && context.getBypass())
+                .withInitialisationData ("selfTest", context.selfTest)
+                .withResourceProvider ([infoCopy, folder] (const String& path) { return serve (*infoCopy, *folder, path); })
                 .withEventListener ("myband:change",   [this] (const var& e) { portChanged (e["symbol"].toString(), (float) e["value"]); })
-                .withEventListener ("myband:patchSet", [this] (const var& e) { patchChanged (e["uri"].toString(), e["value"]); })
+                .withEventListener ("myband:patchSet", [this] (const var& e) { patchChanged (e["uri"].toString(), e["type"].toString(), e["value"]); })
+                .withEventListener ("myband:patchGet", [this] (const var& e) { writePatch (instance, info->controlAtomPort, LV2_PATCH__Get, e["uri"].toString(), {}); })
+                .withEventListener ("myband:browse",   [this] (const var& e) { browse (e["uri"].toString()); })
                 .withEventListener ("myband:size",     [this] (const var& e) { pageResized ((int) e["width"], (int) e["height"]); })
-                .withEventListener ("myband:ready",    [this] (const var&)   { modGuiLog ("page prête"_u); ready = true; lastSent.clear(); startTimerHz (30); timerCallback(); })
+                .withEventListener ("myband:ready",    [this] (const var&)   { pageReady(); })
                 .withEventListener ("myband:log",      [] (const var& e) { modGuiLog (e["message"].toString()); });
+
+           #if JUCE_WINDOWS
+            options = options.withBackend (WebBrowserComponent::Options::Backend::webview2)
+                             .withWinWebView2Options (WebBrowserComponent::Options::WinWebView2{}
+                                 .withUserDataFolder (File::getSpecialLocation (File::userApplicationDataDirectory)
+                                                         .getChildFile ("MyBand").getChildFile ("WebView2")));
+           #endif
+
+            return options;
+        }
+
+        void emit (const char* event, std::unique_ptr<DynamicObject> obj)
+        {
+            browser.emitEventIfBrowserIsVisible (event, var (obj.release()));
+        }
+
+        void pageReady()
+        {
+            modGuiLog ("page prête"_u);
+            ready = true;
+            lastSent.clear();
+            lastOutputs.clear();
+
+            // On reçoit désormais ce que le plugin envoie à son interface (sorties, patch:Set)
+            LV2PluginFormat::attachExternalUi (instance, *this);
+
+            // et on lui demande la valeur actuelle de ses paramètres fichier
+            for (auto& [uri, types] : info->pathParameters)
+                writePatch (instance, info->controlAtomPort, LV2_PATCH__Get, uri, {});
+
+            startTimerHz (30);
+            timerCallback();
         }
 
         const PortConversion* findPort (const String& symbol) const
@@ -946,8 +1286,8 @@ namespace
         {
             if (symbol == ":bypass")
             {
-                if (setBypass != nullptr)
-                    setBypass (value > 0.5f);
+                if (context.setBypass != nullptr)
+                    context.setBypass (value > 0.5f);
                 lastSent[symbol] = value;
                 return;
             }
@@ -966,25 +1306,71 @@ namespace
             it->second->endChangeGesture();
         }
 
-        void patchChanged (const String& uri, const var& value)
+        void patchChanged (const String& uri, const String& type, const var& value)
         {
-            auto it = patchParams.find (uri);
-
-            if (it == patchParams.end())
+            if (type == "p")
             {
-                modGuiLog ("paramètre patch non pris en charge : "_u + uri);
+                setPath (uri, File (value.toString()));
                 return;
             }
 
             for (auto& p : info->parameters)
             {
-                if (p.uri == uri)
+                if (p.uri != uri)
+                    continue;
+
+                const auto v = (float) (double) value;
+
+                if (auto it = patchParams.find (uri); it != patchParams.end())
                 {
-                    const auto v = (float) (double) value;
                     it->second->setValueNotifyingHost (jlimit (0.0f, 1.0f, (v - p.min) / jmax (1.0e-9f, p.max - p.min)));
                     lastSent["patch:" + uri] = v;
+                    return;
                 }
             }
+
+            modGuiLog ("paramètre patch non pris en charge : "_u + uri);
+        }
+
+        /** Le fichier choisi est copié dans le projet (si MyBand le demande) puis envoyé au plugin. */
+        void setPath (const String& uri, File file)
+        {
+            if (! file.existsAsFile())
+                return;
+
+            if (context.importFile != nullptr)
+                file = context.importFile (uri, file);
+
+            writePathPatch (instance, info->controlAtomPort, uri, file);
+
+            auto obj = std::make_unique<DynamicObject>();
+            obj->setProperty ("uri", uri);
+            obj->setProperty ("type", "p");
+            obj->setProperty ("value", file.getFullPathName());
+            emit ("myband:patch", std::move (obj));
+        }
+
+        void browse (const String& uri)
+        {
+            const auto types = StringArray::fromTokens (info->pathParameters.count (uri) ? info->pathParameters.at (uri) : String(), ",", {});
+            StringArray patterns;
+            for (auto& ext : extensionsForTypes (types))
+                patterns.add ("*" + ext);
+
+            auto start = filesFolder->get();
+            if (! start.isDirectory())
+                start = File::getSpecialLocation (File::userHomeDirectory);
+
+            chooser = std::make_unique<FileChooser> ("Choisir un fichier pour le plugin", start,
+                                                     patterns.isEmpty() ? String ("*") : patterns.joinIntoString (";"));
+
+            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                                  [this, uri] (const FileChooser& fc)
+                                  {
+                                      const auto f = fc.getResult();
+                                      if (f.existsAsFile())
+                                          setPath (uri, f);
+                                  });
         }
 
         void pageResized (int w, int h)
@@ -1012,14 +1398,22 @@ namespace
             obj->setProperty (key, id.startsWith ("patch:") ? id.substring (6) : id);
             obj->setProperty ("value", value);
             if (id.startsWith ("patch:"))
-                obj->setProperty ("type", "http://lv2plug.in/ns/ext/atom#Float");
-            browser.emitEventIfBrowserIsVisible (event, var (obj.release()));
+                obj->setProperty ("type", "f");
+            emit (event, std::move (obj));
+        }
+
+        void updateFilesFolder()
+        {
+            if (context.getFilesFolder != nullptr)
+                filesFolder->set (context.getFilesFolder());
         }
 
         void timerCallback() override
         {
             if (! ready)
                 return;
+
+            updateFilesFolder();
 
             for (auto& conv : info->controlInputs)
                 if (auto it = portParams.find (conv.symbol); it != portParams.end())
@@ -1029,8 +1423,56 @@ namespace
                 if (auto it = patchParams.find (p.uri); it != patchParams.end())
                     send ("myband:patch", "uri", "patch:" + p.uri, p.min + it->second->getValue() * (p.max - p.min));
 
-            if (getBypass != nullptr)
-                send ("myband:port", "symbol", ":bypass", getBypass() ? 1.0f : 0.0f);
+            if (context.getBypass != nullptr)
+                send ("myband:port", "symbol", ":bypass", context.getBypass() ? 1.0f : 0.0f);
+
+            // demande au plugin ses valeurs de sortie (elles arrivent dans portEvent)
+            LV2PluginFormat::updateExternalUi (instance);
+        }
+
+        //==============================================================================
+        void portEvent (uint32_t portIndex, uint32_t size, uint32_t protocol, const void* data) override
+        {
+            if (! ready)
+                return;
+
+            if (protocol == 0)
+            {
+                auto it = info->controlOutputs.find (portIndex);
+
+                if (it == info->controlOutputs.end() || size < sizeof (float))
+                    return;
+
+                const auto value = readUnaligned<float> (data);
+
+                if (auto last = lastOutputs.find (portIndex); last != lastOutputs.end() && std::abs (last->second - value) < 1.0e-6f)
+                    return;
+
+                if (lastOutputs.find (portIndex) == lastOutputs.end())
+                    modGuiLog ("sortie " + it->second + " = " + String (value));
+
+                lastOutputs[portIndex] = value;
+
+                auto obj = std::make_unique<DynamicObject>();
+                obj->setProperty ("symbol", it->second);
+                obj->setProperty ("value", value);
+                emit ("myband:output", std::move (obj));
+                return;
+            }
+
+            if (protocol != LV2PluginFormat::mapUri (instance, LV2_ATOM__eventTransfer))
+                return;
+
+            if (auto patch = readPatchSet (instance, data, size))
+            {
+                modGuiLog ("patch:Set du plugin : " + patch->property + " = " + patch->value.toString());
+
+                auto obj = std::make_unique<DynamicObject>();
+                obj->setProperty ("uri", patch->property);
+                obj->setProperty ("type", patch->type);
+                obj->setProperty ("value", patch->value);
+                emit ("myband:patch", std::move (obj));
+            }
         }
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ModGuiEditor)
@@ -1054,7 +1496,11 @@ void ModGui::setSearchPaths ([[maybe_unused]] const FileSearchPath& paths)
 bool ModGui::hasModGui ([[maybe_unused]] const String& uri)
 {
    #if JUCE_PLUGINHOST_LV2
-    return uri.isNotEmpty() && Database::get().find (uri) != nullptr;
+    if (uri.isEmpty())
+        return false;
+
+    auto info = Database::get().find (uri);
+    return info != nullptr && info->hasModGui;
    #else
     return false;
    #endif
@@ -1070,14 +1516,35 @@ bool ModGui::hasModGui ([[maybe_unused]] AudioProcessor& processor)
 }
 
 std::unique_ptr<AudioProcessorEditor> ModGui::createEditor ([[maybe_unused]] AudioProcessor& processor,
-                                                            [[maybe_unused]] std::function<bool()> getBypass,
-                                                            [[maybe_unused]] std::function<void (bool)> setBypass)
+                                                            [[maybe_unused]] EditorContext context)
 {
    #if MYBAND_MODGUI
-    if (auto info = Database::get().find (getLv2Uri (processor)))
-        return std::make_unique<ModGuiEditor> (processor, std::move (info), std::move (getBypass), std::move (setBypass));
+    if (auto* instance = dynamic_cast<AudioPluginInstance*> (&processor))
+        if (auto info = Database::get().find (getLv2Uri (processor)); info != nullptr && info->hasModGui)
+            return std::make_unique<ModGuiEditor> (*instance, std::move (info), std::move (context));
    #endif
     return nullptr;
+}
+
+bool ModGui::sendPathParameter ([[maybe_unused]] AudioProcessor& processor,
+                                [[maybe_unused]] const String& uri,
+                                [[maybe_unused]] const File& file)
+{
+   #if JUCE_PLUGINHOST_LV2
+    if (auto* instance = dynamic_cast<AudioPluginInstance*> (&processor))
+        if (auto info = Database::get().find (getLv2Uri (processor)))
+            return writePathPatch (*instance, info->controlAtomPort, uri, file);
+   #endif
+    return false;
+}
+
+std::map<String, String> ModGui::getPathParameters ([[maybe_unused]] AudioProcessor& processor)
+{
+   #if JUCE_PLUGINHOST_LV2
+    if (auto info = Database::get().find (getLv2Uri (processor)))
+        return info->pathParameters;
+   #endif
+    return {};
 }
 
 void ModGui::setLogger (std::function<void (const String&)> logger)
@@ -1088,7 +1555,7 @@ void ModGui::setLogger (std::function<void (const String&)> logger)
 String ModGui::getEffectJson ([[maybe_unused]] const String& uri)
 {
    #if JUCE_PLUGINHOST_LV2
-    if (auto info = Database::get().find (uri))
+    if (auto info = Database::get().find (uri); info != nullptr && info->hasModGui)
         return info->effectJson;
    #endif
     return {};

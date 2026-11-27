@@ -21,11 +21,32 @@ namespace ModGui
     /** Vrai si `processor` est un plugin LV2 doté d'un modgui. */
     bool hasModGui (juce::AudioProcessor& processor);
 
-    /** Crée l'éditeur modgui de `processor`, ou nullptr s'il n'en a pas.
-        `getBypass`/`setBypass` relient le footswitch de la pédale au bypass de MyBand (facultatifs). */
-    std::unique_ptr<juce::AudioProcessorEditor> createEditor (juce::AudioProcessor& processor,
-                                                              std::function<bool()> getBypass = {},
-                                                              std::function<void (bool)> setBypass = {});
+    /** Ce que l'éditeur modgui peut demander à MyBand (tout est facultatif). */
+    struct EditorContext
+    {
+        /** Bypass de l'effet dans MyBand (relié au footswitch de la pédale). */
+        std::function<bool()> getBypass;
+        std::function<void (bool)> setBypass;
+
+        /** Dossier où sont rangés les fichiers des plugins du projet (modèles, IR…). */
+        std::function<juce::File()> getFilesFolder;
+
+        /** Copie `source` dans le dossier du projet si besoin, mémorise le choix pour le
+            paramètre `uri` et renvoie le fichier à donner au plugin. */
+        std::function<juce::File (const juce::String& uri, const juce::File& source)> importFile;
+
+        /** Test automatique : la page choisit le premier fichier de chaque liste. */
+        bool selfTest = false;
+    };
+
+    /** Crée l'éditeur modgui de `processor`, ou nullptr s'il n'en a pas. */
+    std::unique_ptr<juce::AudioProcessorEditor> createEditor (juce::AudioProcessor& processor, EditorContext context = {});
+
+    /** Envoie au plugin LV2 la valeur d'un paramètre fichier (patch:Set d'un atom:Path). */
+    bool sendPathParameter (juce::AudioProcessor& processor, const juce::String& uri, const juce::File& file);
+
+    /** Paramètres fichier (patch:writable de type atom:Path) du plugin, avec leurs types MOD. */
+    std::map<juce::String, juce::String> getPathParameters (juce::AudioProcessor& processor);
 
     /** Reçoit les messages des pages modgui (journal JS, erreurs, taille) : pour les tests. */
     void setLogger (std::function<void (const juce::String&)> logger);

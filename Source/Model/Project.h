@@ -29,6 +29,11 @@ public:
     juce::File getFile() const               { return currentFile; }
     juce::String getName() const;
 
+    /** Dossier des fichiers de plugins (modèles, IR…) : « <morceau> - Fichiers » à côté du fichier
+        du morceau, ou un dossier par défaut tant que le morceau n'est pas enregistré. */
+    juce::File getPluginFilesFolder() const  { return pluginFilesFolderFor (currentFile); }
+    static juce::File pluginFilesFolderFor (const juce::File& songFile);
+
     /** Appelé juste avant l'écriture du fichier (le moteur y sauve l'état des plugins). */
     std::function<void()> onBeforeSave;
 
@@ -73,5 +78,8 @@ public:
 
 private:
     juce::File currentFile;
+
+    /** Copie les fichiers de plugins mémorisés (chemins relatifs) d'un dossier à un autre. */
+    void copyPluginFiles (const juce::File& from, const juce::File& to) const;
     static juce::ValueTree createEmptyProjectTree();
 };

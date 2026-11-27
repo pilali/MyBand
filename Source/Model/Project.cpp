@@ -45,10 +45,58 @@ String Project::getName() const
     return state[IDs::name].toString();
 }
 
+File Project::pluginFilesFolderFor (const File& songFile)
+{
+    if (songFile != File())
+        return songFile.getSiblingFile (songFile.getFileNameWithoutExtension() + " - Fichiers");
+
+    return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand").getChildFile ("Fichiers de plugins");
+}
+
+void Project::copyPluginFiles (const File& from, const File& to) const
+{
+    // Les chemins relatifs des nœuds de plugins (propriété pluginFiles) désignent des fichiers
+    // du dossier du projet : quand le projet change de place, ils doivent le suivre.
+    std::function<void (const ValueTree&)> visit = [&] (const ValueTree& node)
+    {
+        const auto files = JSON::parse (node[IDs::pluginFiles].toString());
+
+        if (auto* obj = files.getDynamicObject())
+        {
+            for (auto& p : obj->getProperties())
+            {
+                const auto path = p.value.toString();
+                if (path.isEmpty() || File::isAbsolutePath (path))
+                    continue;
+
+                const auto src = from.getChildFile (path);
+                const auto dst = to.getChildFile (path);
+
+                if (src.existsAsFile() && ! dst.existsAsFile())
+                {
+                    dst.getParentDirectory().createDirectory();
+                    src.copyFileTo (dst);
+                }
+            }
+        }
+
+        for (const auto& child : node)
+            visit (child);
+    };
+
+    visit (state);
+}
+
 bool Project::saveTo (const File& file)
 {
     if (onBeforeSave)
         onBeforeSave();
+
+    const auto oldFolder = getPluginFilesFolder();
+    const auto newFolder = pluginFilesFolderFor (file);
+
+    if (oldFolder != newFolder)
+        copyPluginFiles (oldFolder, newFolder);
 
     state.setProperty (IDs::name, file.getFileNameWithoutExtension(), nullptr);
 

@@ -39,6 +39,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Windows : les interfaces modgui demandent WebView2 (paquet NuGet Microsoft.Web.WebView2, lié
+# statiquement ; voir JUCE_WEBVIEW2_PACKAGE_LOCATION). Sans lui, MyBand se compile sans modgui.
+set(MYBAND_WEBVIEW2 FALSE)
+if(WIN32)
+    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/libs/JUCE/extras/Build/CMake")
+    find_package(WebView2 QUIET)
+    if(WebView2_FOUND)
+        set(MYBAND_WEBVIEW2 TRUE)
+        message(STATUS "WebView2 trouvé : interfaces modgui activées")
+    else()
+        message(STATUS "WebView2 introuvable : interfaces modgui désactivées sous Windows")
+    endif()
+endif()
+
 juce_add_gui_app(MyBand
     PRODUCT_NAME "MyBand"
     COMPANY_NAME "MyBand Project"
@@ -46,7 +60,8 @@ juce_add_gui_app(MyBand
     VERSION ${PROJECT_VERSION}
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "MyBand a besoin du micro pour enregistrer des pistes audio."
-    NEEDS_WEB_BROWSER TRUE)  # interfaces modgui des plugins LV2 (WebKitGTK chargé à l'exécution sous Linux)
+    NEEDS_WEB_BROWSER TRUE
+    NEEDS_WEBVIEW2 ${MYBAND_WEBVIEW2})  # interfaces modgui des plugins LV2 (WebKitGTK chargé à l'exécution sous Linux)
 
 juce_generate_juce_header(MyBand)
 
@@ -66,7 +81,8 @@ target_compile_definitions(MyBand PRIVATE
     JUCE_PLUGINHOST_LV2=1
     JUCE_PLUGINHOST_AU=$<IF:$<PLATFORM_ID:Darwin>,1,0>
     JUCE_PLUGINHOST_LADSPA=${MYBAND_LADSPA}
-    JUCE_DISPLAY_SPLASH_SCREEN=0)
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    $<$<BOOL:${MYBAND_WEBVIEW2}>:JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1>)
 
 # Fichiers web des interfaces modgui (moteur modgui.js de mod-ui), embarqués sous forme de zip
 file(GLOB_RECURSE MYBAND_MODGUI_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Resources/modgui/*)

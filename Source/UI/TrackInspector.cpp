@@ -38,15 +38,8 @@ TrackInspector::EffectRow::EffectRow (TrackInspector& o, ValueTree n) : owner (o
     {
         auto* proc = owner.ctx.engine.getEffectProcessor (owner.track[IDs::id], node);
         if (proc != nullptr)
-        {
-            // le footswitch des interfaces modgui commande le bypass de l'effet
-            PluginWindows::BypassAccess bypass;
-            bypass.get = [n = node] { return (bool) n[IDs::bypass]; };
-            bypass.set = [n = node, &undo = owner.ctx.project.undo] (bool b) mutable { n.setProperty (IDs::bypass, b, &undo); };
-
             PluginWindows::show (proc, PluginHost::getDisplayName (node) + " — "_u + owner.track[IDs::name].toString(),
-                                 std::move (bypass));
-        }
+                                 owner.ctx.plugins.makeEditorContext (node, &owner.ctx.project.undo));
     };
 
     up.setTooltip ("Monter dans la chaîne"_u);
@@ -120,7 +113,8 @@ TrackInspector::TrackInspector (AppContext& c) : ctx (c)
     showInstrumentButton.onClick = [this]
     {
         if (auto* proc = ctx.engine.getInstrumentProcessor (track[IDs::id]))
-            PluginWindows::show (proc, proc->getName() + " — "_u + track[IDs::name].toString());
+            PluginWindows::show (proc, proc->getName() + " — "_u + track[IDs::name].toString(),
+                                 ctx.plugins.makeEditorContext (track.getChildWithName (IDs::INSTRUMENT), &ctx.project.undo));
     };
     addAndMakeVisible (showInstrumentButton);
 

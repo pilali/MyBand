@@ -40,6 +40,7 @@ public:
             deviceManager.setMidiInputDeviceEnabled (midiIn.identifier, true);
 
         pluginHost = std::make_unique<PluginHost> (properties);
+        pluginHost->getPluginFilesFolder = [this] { return project.getPluginFilesFolder(); };
         project.resetToNew();
         engine = std::make_unique<AudioEngine> (project, *pluginHost, deviceManager, formatManager);
         drummers = std::make_unique<DrummerManager> (project);
@@ -62,6 +63,14 @@ public:
             const auto json = ModGui::getEffectJson (args[1].unquoted());
             std::cout << (json.isNotEmpty() ? json : String ("(pas de modgui)")) << std::endl;
             setApplicationReturnValue (json.isNotEmpty() ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // Diagnostic : MyBand --test-plugin-files <dossier> <uri> <fichier>
+        if (args.size() >= 4 && args[0] == "--test-plugin-files")
+        {
+            setApplicationReturnValue (testPluginFiles (File (args[1].unquoted()), args[2].unquoted(), File (args[3].unquoted())));
             quit();
             return;
         }
@@ -182,6 +191,93 @@ public:
         return failures == 0 ? 0 : 1;
     }
 
+    /** Vérifie le rangement des fichiers de plugins : import dans le projet, copie lors d'un
+        « Enregistrer sous », renvoi au plugin quand il est recréé. Tout se passe dans `dir`. */
+    int testPluginFiles (const File& dir, const String& uri, const File& source)
+    {
+        auto log = [] (const String& s) { std::cout << s << std::endl; };
+        int failures = 0;
+        auto check = [&] (bool ok, const String& what) { log ((ok ? "   OK  " : "   ÉCHEC "_u) + what); if (! ok) ++failures; };
+
+        PluginDescription desc;
+        for (auto& d : pluginHost->knownPlugins.getTypes())
+            if (d.fileOrIdentifier == uri)
+                desc = d;
+
+        if (desc.fileOrIdentifier.isEmpty())
+        {
+            log ("plugin inconnu : " + uri);
+            return 1;
+        }
+
+        String error;
+        auto probe = pluginHost->createProcessor (PluginHost::makePluginNode (IDs::PLUGIN, desc), 48000.0, 512, error);
+        const auto pathParams = probe != nullptr ? ModGui::getPathParameters (*probe) : std::map<String, String>();
+        probe = nullptr;
+
+        if (pathParams.empty())
+        {
+            log ("ce plugin n'a pas de paramètre fichier");
+            return 1;
+        }
+
+        const auto paramUri = pathParams.begin()->first;
+        log ("paramètre fichier : "_u + paramUri);
+
+        dir.deleteRecursively();
+        dir.createDirectory();
+        const auto songA = dir.getChildFile ("A").getChildFile ("Morceau A.myband");
+        const auto songB = dir.getChildFile ("B").getChildFile ("Morceau B.myband");
+        songA.getParentDirectory().createDirectory();
+        songB.getParentDirectory().createDirectory();
+
+        project.resetToNew();
+        auto track = project.addTrack (TrackTypes::audio, "Guitare");
+        auto node = PluginHost::makePluginNode (IDs::PLUGIN, desc);
+        track.getChildWithName (IDs::EFFECTS).appendChild (node, nullptr);
+        check (project.saveTo (songA), "enregistrement de A");
+
+        const auto imported = pluginHost->importPluginFile (node, paramUri, source);
+        check (imported == project.getPluginFilesFolder().getChildFile (source.getFileName()) && imported.existsAsFile(),
+               "copie dans « Morceau A - Fichiers »"_u);
+        log ("   pluginFiles = " + node[IDs::pluginFiles].toString().replaceCharacters ("\r\n", "  "));
+
+        check (project.saveTo (songB), "enregistrer sous B");
+        const auto inB = Project::pluginFilesFolderFor (songB).getChildFile (source.getFileName());
+        check (inB.existsAsFile(), "copie dans « Morceau B - Fichiers »"_u);
+
+        check (project.loadFrom (songB, error), "rechargement de B");
+        ValueTree loadedNode;
+        for (const auto& t : project.getTracks())
+            if (auto fx = t.getChildWithName (IDs::EFFECTS).getChild (0); fx.isValid())
+                loadedNode = fx;
+        auto proc = pluginHost->createProcessor (loadedNode, 48000.0, 512, error);
+        check (proc != nullptr, "recréation du plugin"_u + (proc == nullptr ? " : " + error : String()));
+
+        if (proc != nullptr)
+        {
+            AudioBuffer<float> buffer (jmax (2, proc->getTotalNumInputChannels(), proc->getTotalNumOutputChannels()), 512);
+            MidiBuffer midi;
+
+            // le plugin charge le fichier sur son thread de travail : on lui laisse le temps
+            for (int i = 0; i < 40; ++i)
+            {
+                buffer.clear();
+                proc->processBlock (buffer, midi);
+                Thread::sleep (25);
+            }
+
+            MemoryBlock state;
+            proc->getStateInformation (state);
+            log ("   état : "_u + state.toString().fromFirstOccurrenceOf ("#json", true, false).substring (0, 300));
+            check (state.toString().contains (inB.getFullPathName()) || state.toString().contains (inB.getFullPathName().replace (" ", "%20")),
+                   "état du plugin pointant vers le fichier de B"_u);
+        }
+
+        log (String (failures) + " échec(s)"_u);
+        return failures == 0 ? 0 : 1;
+    }
+
     /** Ouvre tour à tour l'interface modgui de chaque plugin LV2 dont le nom contient le filtre,
         quelques secondes chacune, en écrivant le journal des pages dans la console. */
     class ModGuiTester : private Timer
@@ -205,10 +301,25 @@ public:
         std::unique_ptr<AudioProcessor> current;
         int ticks = 0;
 
+        static File testFolder()
+        {
+            return File::getSpecialLocation (File::tempDirectory).getChildFile ("MyBand-test-modgui");
+        }
+
         void timerCallback() override
         {
             if (current != nullptr && ++ticks < 50)
+            {
+                // fait tourner le plugin : les messages qu'on lui envoie sont livrés pendant le traitement
+                AudioBuffer<float> buffer (jmax (2, current->getTotalNumInputChannels(), current->getTotalNumOutputChannels()), 512);
+                MidiBuffer midi;
+                for (int i = 0; i < 9; ++i)
+                {
+                    buffer.clear();
+                    current->processBlock (buffer, midi);
+                }
                 return;
+            }
 
             if (current != nullptr)
             {
@@ -233,7 +344,20 @@ public:
             if (current == nullptr)
                 std::cout << "   ECHEC : " << error << std::endl;
             else
-                PluginWindows::show (current.get(), desc.name);
+            {
+                ModGui::EditorContext ctx;
+                ctx.selfTest = true;
+                ctx.getFilesFolder = [] { return testFolder(); };
+                ctx.importFile = [] (const String& uri, const File& src)
+                {
+                    auto dst = testFolder().getChildFile (src.getFileName());
+                    testFolder().createDirectory();
+                    src.copyFileTo (dst);
+                    std::cout << "   [import] " << uri << " : " << dst.getFullPathName() << std::endl;
+                    return dst;
+                };
+                PluginWindows::show (current.get(), desc.name, std::move (ctx));
+            }
         }
     };
 

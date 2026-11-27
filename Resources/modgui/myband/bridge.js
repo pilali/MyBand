@@ -78,6 +78,102 @@ var myband = {
     },
 }
 
+// Sélecteurs des paramètres fichier (modèles, IR…), affichés sous la pédale
+myband.fileRows = {
+    rows: {},
+
+    build: function (effect) {
+        var container = null
+
+        for (var i in effect.parameters) {
+            var p = effect.parameters[i]
+
+            if (!p.writable || p.type !== "http://lv2plug.in/ns/ext/atom#Path")
+                continue
+
+            if (!container)
+                container = $('<div id="myband-files">').appendTo('#pedalboard-dashboard')
+
+            var row = $('<div class="myband-file">')
+            $('<span class="myband-file-label">').text(p.label || p.uri.split('#').pop()).appendTo(row)
+            var select = $('<select>').appendTo(row)
+            var browse = $('<button>').text('Parcourir…').appendTo(row)
+            row.appendTo(container)
+
+            var entry = { param: p, select: select, value: '' }
+            myband.fileRows.rows[p.uri] = entry
+
+            select.on('change', (function (uri) {
+                return function () {
+                    var v = $(this).val()
+                    if (v) myband.emit('myband:patchSet', { uri: uri, type: 'p', value: v })
+                }
+            })(p.uri))
+
+            browse.on('click', (function (uri) {
+                return function () { myband.emit('myband:browse', { uri: uri }) }
+            })(p.uri))
+
+            myband.fileRows.reload(p.uri)
+        }
+    },
+
+    reload: function (uri) {
+        var entry = myband.fileRows.rows[uri]
+        if (!entry) return
+
+        $.ajax({
+            url: '/files/list/' + (entry.param.fileTypes || []).join(','),
+            dataType: 'json',
+            cache: false,
+            success: function (data) {
+                var select = entry.select.empty()
+                $('<option value="">').text('— Choisir un fichier —').appendTo(select)
+                for (var i in data.files) {
+                    var f = data.files[i]
+                    $('<option>').attr('value', f.fullname).attr('title', f.fullname).text(f.basename).appendTo(select)
+                }
+                myband.fileRows.select(entry)
+                myband.reportSize()
+
+                // test automatique (MyBand --test-modgui) : choisit le premier fichier
+                if (myband.initData('selfTest', false) && !entry.tested && data.files.length > 0) {
+                    entry.tested = true
+                    myband.log('autotest : ' + data.files.length + ' fichier(s), choix de ' + data.files[0].fullname)
+                    myband.emit('myband:patchSet', { uri: entry.param.uri, type: 'p', value: data.files[0].fullname })
+                }
+            },
+        })
+    },
+
+    select: function (entry) {
+        var found = false
+        entry.select.find('option').each(function () {
+            if ($(this).attr('value') === entry.value) found = true
+        })
+        if (!found && entry.value) {
+            var name = entry.value.split(/[\\/]/).pop()
+            $('<option>').attr('value', entry.value).attr('title', entry.value).text(name).appendTo(entry.select)
+        }
+        entry.select.val(entry.value)
+    },
+
+    setValue: function (uri, value) {
+        var entry = myband.fileRows.rows[uri]
+        if (!entry) return
+
+        var known = false
+        entry.select.find('option').each(function () {
+            if ($(this).attr('value') === value) known = true
+        })
+        entry.value = value
+
+        // un fichier qui vient d'être copié dans le projet n'est pas encore dans la liste
+        if (known) myband.fileRows.select(entry)
+        else myband.fileRows.reload(uri)
+    },
+}
+
 window.onerror = function (message, source, line) {
     myband.log('Erreur JS : ' + message + ' (' + source + ':' + line + ')')
 }
@@ -125,12 +221,21 @@ $(function () {
                         gui.setOutputPortValue(e.symbol, e.value)
                     })
                     b.addEventListener('myband:patch', function (e) {
-                        if (gui.parameters[e.uri])
-                            gui.setWritableParameterValue(e.uri, e.type, e.value, "from-host", true)
-                        else
-                            gui.setReadableParameterValue(e.uri, e.type, e.value)
+                        try {
+                            if (gui.parameters[e.uri])
+                                gui.setWritableParameterValue(e.uri, e.type, e.value, "from-host", true)
+                            else
+                                gui.triggerJS({ type: 'change', uri: e.uri, value: e.value })
+                        } catch (err) {
+                            myband.log('patch ' + e.uri + ' : ' + err)
+                        }
+
+                        if (e.type == 'p')
+                            myband.fileRows.setValue(e.uri, e.value)
                     })
                 }
+
+                myband.fileRows.build(effect)
 
                 // La taille finale dépend des images et des polices : on la surveille un moment.
                 myband.reportSize()

@@ -4,7 +4,8 @@
 
 - Pistes **audio** (enregistrement micro/guitare) et pistes **d'instrument MIDI**
 - Hébergement de plugins **VST3**, **Audio Unit** (macOS) et **LV2** (et LADSPA sous Linux), pour les instruments comme pour les effets
-- Interfaces **modgui** (MOD Devices) des plugins LV2 sous Linux et macOS : la pédale s'affiche comme sur MOD, et son footswitch commande le bypass de l'effet. Un bouton permet de revenir à l'interface propre au plugin.
+- Interfaces **modgui** (MOD Devices) des plugins LV2 : la pédale s'affiche comme sur MOD, avec ses afficheurs (accordeur, vumètres…), et son footswitch commande le bypass de l'effet. Un bouton permet de revenir à l'interface propre au plugin.
+- **Fichiers des plugins** (modèles AIDA-X ou NAM, IR…) : choisis sous la pédale parmi ceux du projet et des dossiers `user-files` d'une installation MOD (MODEP…), ou avec « Parcourir… ». Le fichier est copié dans `<morceau> - Fichiers`, à côté du morceau, et suit le morceau lors d'un « Enregistrer sous ».
 - 7 **instruments intégrés** utilisables sans aucun plugin : piano, piano électrique, orgue, synthé lead, nappe, basse, batterie
 - **Batteur virtuel** : 7 batteurs aux styles différents (pop rock, funk, hip-hop, électro, jazz, ballade, hard rock) qui jouent automatiquement des régions de batterie, et 6 kits acoustiques ou électroniques. Voir plus bas.
 - **Bibliothèque de boucles** : catégories, recherche, pré-écoute au tempo du morceau, glisser-déposer. Les boucles audio sont calées sur le tempo et les boucles MIDI importées en notes éditables. Les Apple Loops installées peuvent être ajoutées.
@@ -36,6 +37,8 @@ sudo apt install libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig
   libxrender-dev libgl1-mesa-dev libcurl4-openssl-dev ladspa-sdk \
   libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
+
+Sous Windows, les interfaces modgui utilisent WebView2 : installez le paquet NuGet `Microsoft.Web.WebView2` (voir la CI) et indiquez son dossier avec `-DJUCE_WEBVIEW2_PACKAGE_LOCATION=…`, sinon MyBand se compile sans modgui.
 
 GTK et WebKitGTK ne servent qu'à la compilation : à l'exécution, ils sont chargés s'ils sont présents (sinon les interfaces modgui sont simplement indisponibles). LADSPA est désactivé si `ladspa.h` est absent.
 
@@ -102,13 +105,14 @@ Un morceau est un fichier XML `.myband`. Les fichiers audio sont référencés p
 - VST2 non pris en charge (SDK plus distribué par Steinberg)
 - Les plugins sont scannés dans le processus de l'application : un plugin défectueux peut la faire planter pendant le scan (il est alors mis de côté au scan suivant)
 - Plugins LV2 qui exigent une taille de bloc fixe ou une puissance de 2 (`buf-size:fixedBlockLength`, `powerOf2BlockLength`, fréquent chez MOD) : refusés au chargement
-- modgui : pas encore de sélection de fichiers (modèles AIDA-X, IR…) ni d'affichage des sorties surveillées (vumètres, accordeur) ; pas de modgui sous Windows
+- modgui sous Windows : nécessite le runtime WebView2 (présent sur Windows 10 et 11 à jour)
 
 ### Diagnostic
 
 - `MyBand --test-plugins [filtre] [--editors]` charge chaque plugin connu, le fait jouer quelques blocs et sauve son état (et ouvre son éditeur avec `--editors`). La dernière ligne affichée avant un crash désigne le plugin fautif.
 - `MyBand --test-modgui <filtre>` ouvre tour à tour l'interface modgui des plugins dont le nom contient le filtre et affiche les erreurs de la page.
 - `MyBand --modgui-json <uri>` affiche la description du plugin au format de mod-ui.
+- `MyBand --test-plugin-files <dossier> <uri> <fichier>` vérifie le rangement d'un fichier de plugin dans le projet (import, « Enregistrer sous », rechargement), dans un dossier de test.
 
 ## Licence
 
