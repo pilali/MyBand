@@ -106,8 +106,8 @@ def make_jucer(version_code: int) -> str:
                    androidEnableContentSharing="1" androidReadMediaAudioPermission="1"
                    androidBluetoothScanNeeded="1" androidBluetoothConnectNeeded="1" {signing_attributes()}>
       <CONFIGURATIONS>
-        <CONFIGURATION isDebug="1" name="Debug" androidArchitectures="arm64-v8a"/>
-        <CONFIGURATION isDebug="0" name="Release" androidArchitectures="arm64-v8a" optimisation="3"/>
+        <CONFIGURATION isDebug="1" name="Debug" androidArchitectures="arm64-v8a" headerPath="../../../Source"/>
+        <CONFIGURATION isDebug="0" name="Release" androidArchitectures="arm64-v8a" optimisation="3" headerPath="../../../Source"/>
       </CONFIGURATIONS>
       <MODULEPATHS>
 {module_paths}
