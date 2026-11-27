@@ -585,11 +585,12 @@ void TrackLanes::paintRegion (Graphics& g, const ValueTree& r, Rectangle<float> 
     // repères de bouclage
     if ((bool) r[IDs::looped])
     {
-        const double content = r.getProperty (IDs::contentLength, r[IDs::length]);
+        const double content = jmax (0.25, (double) r.getProperty (IDs::contentLength, r[IDs::length]));
         const double len = r[IDs::length];
-        const double off = r[IDs::offset];
+        double phase = std::fmod ((double) r[IDs::offset] - (double) r[IDs::loopStart], content);
+        if (phase < 0.0) phase += content;
         g.setColour (Colours::black.withAlpha (0.45f));
-        for (double k = content - std::fmod (off, content); k < len - 0.01; k += content)
+        for (double k = content - phase; k < len - 0.01; k += content)
         {
             const float x = b.getX() + (float) (k * owner.ctx.edit.pixelsPerBeat);
             Path notch;
@@ -622,6 +623,10 @@ void TrackLanes::paintWaveform (Graphics& g, const ValueTree& r, Rectangle<float
     const double contentBeats = (double) peaks->numSamples / samplesPerBeat;
     const bool looped = r[IDs::looped];
     const double offset = r[IDs::offset];
+    const double loopStart = jlimit (0.0, contentBeats, (double) r[IDs::loopStart]);
+    double loopLength = r.getProperty (IDs::contentLength, contentBeats);
+    if (loopLength <= 0.0 || loopStart + loopLength > contentBeats)
+        loopLength = contentBeats - loopStart;
     const float gain = (float) (double) r.getProperty (IDs::gain, 1.0);
 
     const float midY = area.getCentreY();
@@ -634,7 +639,11 @@ void TrackLanes::paintWaveform (Graphics& g, const ValueTree& r, Rectangle<float
     for (int x = x0; x < x1; ++x)
     {
         double beat = (x - area.getX()) / ppb + offset;
-        if (looped) beat = std::fmod (beat, contentBeats);
+        if (looped)
+        {
+            beat = std::fmod (beat - loopStart, loopLength);
+            beat = loopStart + (beat < 0.0 ? beat + loopLength : beat);
+        }
         else if (beat >= contentBeats) break;
 
         const auto s0 = (int64) (beat * samplesPerBeat);
@@ -828,7 +837,8 @@ void TrackLanes::mouseDrag (const MouseEvent& e)
             if (looped)
             {
                 const double content = jmax (0.25, (double) dragRegion.getProperty (IDs::contentLength, origLength));
-                off = std::fmod (std::fmod (off, content) + content, content);
+                const double loopStart = dragRegion[IDs::loopStart];
+                off = loopStart + std::fmod (std::fmod (off - loopStart, content) + content, content);
             }
             dragRegion.setProperty (IDs::offset, off, um);
             break;
@@ -936,9 +946,7 @@ void TrackLanes::showRegionMenu (ValueTree region)
             case 3: um->beginNewTransaction ("Dupliquer"); c.edit.selectRegion (c.project.duplicateRegion (region)); break;
             case 4:
                 um->beginNewTransaction ("Boucler");
-                if (! region.hasProperty (IDs::contentLength))
-                    region.setProperty (IDs::contentLength, region[IDs::length], um);
-                region.setProperty (IDs::looped, ! (bool) region[IDs::looped], um);
+                c.project.setRegionLooped (region, ! (bool) region[IDs::looped]);
                 break;
             case 5:
             {

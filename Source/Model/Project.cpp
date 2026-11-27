@@ -316,6 +316,48 @@ void Project::splitRegion (ValueTree region, double atBeat)
     track.appendChild (right, &undo);
 }
 
+void Project::setRegionLooped (ValueTree region, bool shouldLoop)
+{
+    if (shouldLoop == (bool) region[IDs::looped])
+        return;
+
+    if (shouldLoop)
+    {
+        const double length = region[IDs::length];
+        const double offset = region[IDs::offset];
+
+        if (region.hasProperty (IDs::file))
+        {
+            region.setProperty (IDs::loopStart, offset, &undo);
+        }
+        else
+        {
+            for (int i = region.getNumChildren(); --i >= 0;)
+            {
+                auto n = region.getChild (i);
+                const double ns = (double) n[IDs::start] - offset;
+
+                if (ns < 0.0 || ns >= length)
+                {
+                    region.removeChild (i, &undo);
+                    continue;
+                }
+
+                n.setProperty (IDs::start, ns, &undo);
+                if (ns + (double) n[IDs::length] > length)
+                    n.setProperty (IDs::length, length - ns, &undo);
+            }
+
+            region.setProperty (IDs::offset, 0.0, &undo);
+            region.removeProperty (IDs::loopStart, &undo);
+        }
+
+        region.setProperty (IDs::contentLength, length, &undo);
+    }
+
+    region.setProperty (IDs::looped, shouldLoop, &undo);
+}
+
 ValueTree Project::duplicateRegion (ValueTree region)
 {
     auto track = region.getParent();

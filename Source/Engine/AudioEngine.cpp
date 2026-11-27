@@ -570,6 +570,17 @@ std::unique_ptr<AudioEngine::Snapshot> AudioEngine::compileSnapshot (double sr)
                 r.end = (int64) ((start + length) * spb);
                 r.offset = (int64) (offset * spb);
                 r.looped = looped;
+
+                if (looped)
+                {
+                    // seule la portion du fichier couverte par la région au moment du bouclage est répétée
+                    const int64 bufLen = r.buffer->getNumSamples();
+                    r.loopStart = jlimit<int64> (0, bufLen - 1, (int64) ((double) region[IDs::loopStart] * spb));
+                    r.loopLength = (int64) ((double) region.getProperty (IDs::contentLength, length) * spb);
+                    if (r.loopLength <= 0 || r.loopStart + r.loopLength > bufLen)
+                        r.loopLength = bufLen - r.loopStart;
+                }
+
                 r.gain = (float) (double) region.getProperty (IDs::gain, 1.0);
                 ct.audio.push_back (std::move (r));
             }
@@ -987,13 +998,22 @@ void AudioEngine::addAudioRegions (TrackPlayer& tp, int64 pos, int numSamples)
         while (t < to)
         {
             int64 srcPos = t - r.start + r.offset;
+            int64 srcEnd = srcLen;
 
             if (r.looped)
-                srcPos %= srcLen;
+            {
+                auto phase = (srcPos - r.loopStart) % r.loopLength;
+                if (phase < 0)
+                    phase += r.loopLength;
+                srcPos = r.loopStart + phase;
+                srcEnd = r.loopStart + r.loopLength;
+            }
             else if (srcPos >= srcLen)
+            {
                 break;
+            }
 
-            const int count = (int) jmin (to - t, srcLen - srcPos);
+            const int count = (int) jmin (to - t, srcEnd - srcPos);
 
             for (int ch = 0; ch < 2; ++ch)
                 tp.buffer.addFrom (ch, (int) (t - pos), src, jmin (ch, src.getNumChannels() - 1), (int) srcPos, count, r.gain);

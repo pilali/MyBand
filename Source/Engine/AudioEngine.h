@@ -94,6 +94,7 @@ private:
     {
         AudioClipCache::BufferPtr buffer;
         juce::int64 start = 0, end = 0, offset = 0;
+        juce::int64 loopStart = 0, loopLength = 0;   // fenêtre bouclée du fichier, en échantillons
         bool looped = false;
         float gain = 1.0f;
     };

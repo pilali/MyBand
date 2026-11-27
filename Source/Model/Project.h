@@ -68,6 +68,11 @@ public:
 
     /** Coupe une région à la position donnée (absolue, en temps). */
     void splitRegion (juce::ValueTree region, double atBeat);
+
+    /** Active ou coupe le bouclage. La boucle reprend la portion visible de la région :
+        pour l'audio, la fenêtre [offset, offset + longueur) du fichier ; pour le MIDI,
+        les notes visibles, ramenées au début de la région. */
+    void setRegionLooped (juce::ValueTree region, bool shouldLoop);
     juce::ValueTree duplicateRegion (juce::ValueTree region);
 
     int createNewId();

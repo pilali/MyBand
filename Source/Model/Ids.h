@@ -62,6 +62,7 @@ namespace IDs
     MYBAND_ID (gain)
     MYBAND_ID (looped)
     MYBAND_ID (contentLength)
+    MYBAND_ID (loopStart)
 
     // Note
     MYBAND_ID (pitch)
