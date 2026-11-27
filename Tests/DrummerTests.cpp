@@ -5,6 +5,7 @@
 #include "Utf8.h"
 #include "Drummer/DrummerGenerator.h"
 #include "Engine/Limiter.h"
+#include "Model/SongSections.h"
 
 using namespace juce;
 
@@ -231,6 +232,94 @@ int main (int argc, char** argv)
         for (int i = n - n / 8; i < n; ++i)
             tailError = std::max (tailError, std::abs (l[(size_t) i] - ref[(size_t) (i - latency)]));
         check (tailError < 1.0e-3f, "limiteur : le gain ne revient pas à l'unité"_u);
+    }
+
+    // parties du morceau
+    {
+        namespace SS = SongSections;
+        Project p;
+        check (SS::getNumSections (p) == 1 && SS::getBars (SS::getSection (p, 0)) == 8, "nouveau morceau : une partie de 8 mesures");
+        check (std::abs (SS::getSongEndBeat (p) - 32.0) < 1e-9, "nouveau morceau : 32 temps");
+
+        auto track = p.addTrack (TrackTypes::midi, "T", "Piano");
+        auto mk = [&] (double start, double len, int pitch)
+        {
+            return p.addMidiRegion (track, start, len, String (pitch), { { pitch, 0.0, 1.0, 100 } });
+        };
+        auto find = [&] (int pitch)
+        {
+            for (auto r : track)
+                if (r.hasType (IDs::REGION) && r[IDs::name].toString() == String (pitch))
+                    return r;
+            return ValueTree();
+        };
+        auto countRegions = [&] (const String& name = {})
+        {
+            int n = 0;
+            for (auto r : track)
+                n += r.hasType (IDs::REGION) && (name.isEmpty() || r[IDs::name].toString() == name) ? 1 : 0;
+            return n;
+        };
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1e-9; };
+        auto nameOf = [&] (int i) { return SS::getSection (p, i)[IDs::name].toString(); };
+
+        // A (4 mesures) + B (4 mesures), une région dans chacune
+        SS::setBars (p, 0, 4);
+        SS::addSection (p);
+        check (SS::getNumSections (p) == 2 && nameOf (1) == "Partie B", "ajout : Partie B");
+        check (SS::getSelectedIndex (p) == 1, "ajout : la nouvelle partie est choisie");
+        check (SS::getBars (SS::getSection (p, 1)) == 8, "ajout : 8 mesures par défaut"_u);
+        SS::setBars (p, 1, 4);
+        check (SS::getSelectedIndex (p) == 1 && near (p.state[IDs::cycleEnd], 32.0), "longueur : le cycle suit la partie choisie");
+        mk (0.0, 16.0, 60);
+        mk (16.0, 16.0, 62);
+
+        // dupliquer A : A, C, B
+        SS::duplicateSection (p, 0);
+        check (SS::getNumSections (p) == 3 && nameOf (1) == "Partie C", "duplication : Partie C insérée après A"_u);
+        check (countRegions() == 3 && near (find (62)[IDs::start], 32.0), "duplication : B décalée d'une partie"_u);
+        check (SS::getSelectedIndex (p) == 1 && near (p.state[IDs::cycleStart], 16.0), "duplication : la copie est choisie");
+
+        // déplacer B en tête : B, A, C
+        SS::moveSection (p, 2, 0);
+        check (nameOf (0) == "Partie B", "déplacement : B en tête"_u);
+        check (near (find (62)[IDs::start], 0.0), "déplacement : la région de B suit"_u);
+        check (SS::getSelectedIndex (p) == 2, "déplacement : C reste choisie, cycle recalé"_u);
+
+        // supprimer A (au milieu) : B, C ; la copie de A recule
+        const int before = countRegions();
+        SS::deleteSection (p, 1);
+        check (SS::getNumSections (p) == 2 && countRegions() == before - 1, "suppression : partie et contenu retirés"_u);
+        check (near (SS::getSongEndBeat (p), 32.0), "suppression : le morceau raccourcit");
+
+        // raccourcir B à 2 mesures : sa région est rognée, C recule
+        SS::setBars (p, 0, 2);
+        check (near (find (62)[IDs::length], 8.0), "longueur : région rognée à la fin de la partie raccourcie"_u);
+        check (near (find (60)[IDs::start], 8.0), "longueur : la partie suivante recule"_u);
+
+        // une région à cheval est coupée à la limite quand les parties changent de place
+        mk (4.0, 8.0, 64);   // à cheval sur B | C
+        SS::moveSection (p, 1, 0);
+        check (countRegions ("64") == 2, "déplacement : région à cheval coupée en deux"_u);
+        check (nameOf (0) == "Partie C", "déplacement : C en tête"_u);
+
+        // annuler restaure l'état précédent
+        p.undo.undo();
+        check (nameOf (0) == "Partie B" && countRegions ("64") == 1, "annuler le déplacement"_u);
+
+        // l'allongement automatique suit le contenu qui dépasse
+        SongSections::AutoExtender extender (p);
+        const double end = SS::getSongEndBeat (p);
+        mk (end, 6.0, 66);
+        check (near (SS::getSongEndBeat (p), end + 8.0), "allongement : la dernière partie couvre la nouvelle région"_u);
+
+        // un ancien morceau sans parties : une partie couvre tout le contenu
+        Project old;
+        old.state.getChildWithName (IDs::SECTIONS).removeAllChildren (nullptr);
+        auto t2 = old.addTrack (TrackTypes::midi, "T", "Piano");
+        old.addMidiRegion (t2, 40.0, 10.0, "x");
+        SS::ensureSections (old);
+        check (SS::getNumSections (old) == 1 && SS::getBars (SS::getSection (old, 0)) == 13, "ancien morceau : partie de 13 mesures");
     }
 
     std::cout << (failures == 0 ? "TOUS LES TESTS PASSENT" : String (failures) + " ÉCHEC(S)"_u) << std::endl;

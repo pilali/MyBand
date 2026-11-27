@@ -12,6 +12,7 @@
 - **Piano roll** classique : crayon, déplacement, redimensionnement, sélection rectangle, quantification, vélocité, transposition
 - **Clavier à l'écran** façon « Touch Instrument » et entrée MIDI matérielle
 - Régions **bouclables** (on les étire pour les répéter), coupe, duplication, décalage
+- **Parties du morceau**, comme dans GarageBand iOS : un morceau commence par une partie de 8 mesures. Le bouton **+** au bout de la règle ouvre le panneau des parties : longueur de chacune, ajout, duplication et suppression (avec leur contenu), réorganisation par glisser-déposer. Choisir une partie fait tourner la lecture en boucle sur elle ; « Toutes les parties » joue le morceau entier. La dernière partie s'allonge d'elle-même quand on enregistre ou dépose du contenu au-delà.
 - Cycle, métronome, envois **réverbération** et **écho** par piste, mute/solo, panoramique
 - **Limiteur automatique** sur chaque piste et sur la sortie, comme dans GarageBand iOS : un mixage qui pousse ne sature jamais (désactivable dans les Réglages)
 - Annuler / rétablir illimité

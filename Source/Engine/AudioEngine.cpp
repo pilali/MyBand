@@ -1337,7 +1337,8 @@ void AudioEngine::endOfflineRender()
 bool AudioEngine::renderToFile (const File& file, int bitDepth,
                                 const std::function<bool (double)>& progressCallback, String& error)
 {
-    const double endBeat = project.getEndBeat();
+    // le morceau entier, parties comprises (une fin silencieuse de partie fait partie du morceau)
+    const double endBeat = project.getEndBeat() > 0.0 ? project.getSongEndBeat() : 0.0;
 
     if (endBeat <= 0.0)
     {

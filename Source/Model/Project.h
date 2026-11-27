@@ -47,6 +47,9 @@ public:
     /** Fin du morceau en temps (fin de la dernière région). */
     double getEndBeat() const;
 
+    /** Fin du morceau en tenant compte des parties (export, batteur couvrant tout le morceau). */
+    double getSongEndBeat() const;
+
     //==============================================================================
     juce::ValueTree getTracks() const        { return state.getChildWithName (IDs::TRACKS); }
     juce::ValueTree findTrack (int trackId) const;

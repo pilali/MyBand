@@ -9,6 +9,7 @@
 #include "UI/MainComponent.h"
 #include "UI/Theme.h"
 #include "Drummer/DrummerManager.h"
+#include "Model/SongSections.h"
 
 using namespace juce;
 
@@ -44,6 +45,7 @@ public:
         project.resetToNew();
         engine = std::make_unique<AudioEngine> (project, *pluginHost, deviceManager, formatManager);
         drummers = std::make_unique<DrummerManager> (project);
+        sectionExtender = std::make_unique<SongSections::AutoExtender> (project);
         loops = std::make_unique<LoopLibrary> (formatManager, properties);
         loops->rescan();
 
@@ -376,6 +378,7 @@ public:
         PluginWindows::closeAll();
         context = nullptr;
         loops = nullptr;
+        sectionExtender = nullptr;
         drummers = nullptr;
         engine = nullptr;
         pluginHost = nullptr;
@@ -448,6 +451,7 @@ private:
     std::unique_ptr<PluginHost> pluginHost;
     std::unique_ptr<AudioEngine> engine;
     std::unique_ptr<DrummerManager> drummers;
+    std::unique_ptr<SongSections::AutoExtender> sectionExtender;
     std::unique_ptr<LoopLibrary> loops;
     std::unique_ptr<AppContext> context;
     std::unique_ptr<MainWindow> mainWindow;

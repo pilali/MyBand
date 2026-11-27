@@ -1,11 +1,13 @@
 #include "Project.h"
 #include "Utf8.h"
+#include "SongSections.h"
 
 using namespace juce;
 
 Project::Project()
 {
     state = createEmptyProjectTree();
+    SongSections::ensureSections (*this);
 }
 
 ValueTree Project::createEmptyProjectTree()
@@ -23,6 +25,7 @@ ValueTree Project::createEmptyProjectTree()
     p.setProperty (IDs::masterVolume, 0.8, nullptr);
     p.setProperty (IDs::metronome, false, nullptr);
     p.setProperty (IDs::nextId, 1, nullptr);
+    p.appendChild (ValueTree (IDs::SECTIONS), nullptr);
     p.appendChild (ValueTree (IDs::TRACKS), nullptr);
     return p;
 }
@@ -33,6 +36,7 @@ void Project::resetToNew()
     state.copyPropertiesAndChildrenFrom (fresh, nullptr);
     currentFile = File();
 
+    SongSections::ensureSections (*this);
     addTrack (TrackTypes::midi, "Piano", "Piano");
     undo.clearUndoHistory();
 }
@@ -134,6 +138,7 @@ bool Project::loadFrom (const File& file, String& error)
         loaded.appendChild (ValueTree (IDs::TRACKS), nullptr);
 
     state.copyPropertiesAndChildrenFrom (loaded, nullptr);
+    SongSections::ensureSections (*this);   // morceaux antérieurs aux parties : une partie couvre le contenu
     currentFile = file;
     undo.clearUndoHistory();
     return true;
@@ -154,6 +159,11 @@ double Project::getEndBeat() const
                 end = jmax (end, (double) region[IDs::start] + (double) region[IDs::length]);
 
     return end;
+}
+
+double Project::getSongEndBeat() const
+{
+    return jmax (getEndBeat(), SongSections::getSongEndBeat (*this));
 }
 
 ValueTree Project::findTrack (int trackId) const

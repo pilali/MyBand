@@ -115,7 +115,9 @@ if(MYBAND_BUILD_TESTS)
     target_sources(MyBandTests PRIVATE
         Tests/DrummerTests.cpp
         Source/Drummer/DrummerStyles.cpp
-        Source/Drummer/DrummerGenerator.cpp)
+        Source/Drummer/DrummerGenerator.cpp
+        Source/Model/Project.cpp
+        Source/Model/SongSections.cpp)
     target_include_directories(MyBandTests PRIVATE Source)
     target_compile_definitions(MyBandTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
     target_link_libraries(MyBandTests
