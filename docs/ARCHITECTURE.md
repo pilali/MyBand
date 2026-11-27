@@ -40,7 +40,9 @@ Une région possède `start`, `length`, `offset` (décalage dans son contenu), `
 
 `AudioEngine` écoute le ValueTree. À chaque changement structurel, il compile de façon asynchrone un **snapshot** immuable (régions en échantillons, événements MIDI triés), crée hors verrou les processeurs manquants, puis échange les pointeurs sous `graphLock`. Le thread audio ne lit jamais le ValueTree. Les réglages continus (volume, pan, mute, solo, envois) passent par des atomiques et ne déclenchent pas de recompilation.
 
-Chaîne d'une piste : régions audio ou événements MIDI → instrument (pistes MIDI) → effets → volume/pan → bus master, avec envois vers la réverbération et l'écho (croche pointée, ping-pong) → limiteur doux.
+Chaîne d'une piste : régions audio ou événements MIDI → instrument (pistes MIDI) → effets → limiteur de piste → volume/pan → bus master, avec envois vers la réverbération et l'écho (croche pointée, ping-pong) → volume général → limiteur de sortie.
+
+Les limiteurs automatiques (`Engine/Limiter.h`, désactivables dans le menu Réglages, propriété `autoLimiter` du morceau) évitent la saturation sans réglage, comme dans GarageBand iOS : anticipation de 1 ms par piste (plafond −0,3 dBFS, avant le fader, donc aussi avant les envois) et de 1,5 ms en sortie (plafond −1 dBFS). Le gain est le minimum glissant du gain nécessaire sur la fenêtre d'anticipation, lissé par une moyenne glissante de même longueur : la réduction atteint sa valeur au moment exact où la crête sort du retard, le plafond n'est donc jamais dépassé, et un signal sous le plafond ressort intact. Pas d'allocation : la fréquence d'échantillonnage peut changer depuis le thread audio.
 
 L'export hors-ligne retire le callback du périphérique audio, puis appelle le même `renderBlock` sur un thread de travail (plugins en mode `setNonRealtime`). Le rendu temps réel et l'export sont donc identiques, au métronome et à la pré-écoute près.
 

@@ -63,6 +63,7 @@ namespace IDs
     MYBAND_ID (looped)
     MYBAND_ID (contentLength)
     MYBAND_ID (loopStart)
+    MYBAND_ID (autoLimiter)
 
     // Note
     MYBAND_ID (pitch)

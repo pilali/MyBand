@@ -4,6 +4,7 @@
 #include "Model/Project.h"
 #include "AudioClipCache.h"
 #include "PluginHost.h"
+#include "Limiter.h"
 
 /** Le moteur audio de MyBand.
 
@@ -148,6 +149,10 @@ private:
         juce::MidiBuffer midi;
         const CompiledTrack* compiled = nullptr;
         float lastGainL = 0.0f, lastGainR = 0.0f;
+
+        // limiteur automatique de piste, avant le fader : plafond -0,3 dBFS
+        Limiter limiter { 0.966f, 1.0, 60.0 };
+        bool limiterActive = false;
     };
 
     //==============================================================================
@@ -167,6 +172,11 @@ private:
     std::atomic<juce::int64> position { 0 };
     std::atomic<int> selectedTrack { -1 };
     std::atomic<float> masterVolume { 0.8f }, masterLevel { 0.0f };
+    std::atomic<bool> autoLimiter { true };
+
+    // limiteur automatique de la sortie principale : plafond -1 dBFS
+    Limiter masterLimiter { 0.891f, 1.5, 80.0 };
+    bool masterLimiterActive = false;
     std::atomic<bool> metronomeOn { false };
 
     juce::MidiMessageCollector midiCollector;

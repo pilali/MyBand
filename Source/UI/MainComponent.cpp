@@ -334,6 +334,8 @@ void MainComponent::showSettingsMenu()
     m.addItem (2, "Gestionnaire de plugins (VST3 / AU / LV2)…"_u);
     m.addSeparator();
     m.addItem (3, "Aimanter à la grille"_u, true, ctx.edit.snap);
+    m.addItem (5, "Limiteur automatique (pistes et sortie)", true,
+               (bool) ctx.project.state.getProperty (IDs::autoLimiter, true));
     m.addSeparator();
     m.addItem (4, "À propos de MyBand"_u);
 
@@ -342,6 +344,9 @@ void MainComponent::showSettingsMenu()
         if (r == 1) showAudioSettings();
         else if (r == 2) ctx.plugins.showPluginManager();
         else if (r == 3) ctx.edit.snap = ! ctx.edit.snap;
+        else if (r == 5)
+            ctx.project.state.setProperty (IDs::autoLimiter,
+                                           ! (bool) ctx.project.state.getProperty (IDs::autoLimiter, true), nullptr);
         else if (r == 4)
             AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "MyBand " JUCE_APPLICATION_VERSION_STRING,
                 "Station audionumérique libre et multiplateforme.\n\n"_u

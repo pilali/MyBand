@@ -13,6 +13,7 @@
 - **Clavier à l'écran** façon « Touch Instrument » et entrée MIDI matérielle
 - Régions **bouclables** (on les étire pour les répéter), coupe, duplication, décalage
 - Cycle, métronome, envois **réverbération** et **écho** par piste, mute/solo, panoramique
+- **Limiteur automatique** sur chaque piste et sur la sortie, comme dans GarageBand iOS : un mixage qui pousse ne sature jamais (désactivable dans les Réglages)
 - Annuler / rétablir illimité
 - **Export du mixage** en WAV, AIFF ou FLAC (24 bits), aussi en ligne de commande
 

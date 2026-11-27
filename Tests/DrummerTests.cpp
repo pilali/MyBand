@@ -4,6 +4,7 @@
 #include <JuceHeader.h>
 #include "Utf8.h"
 #include "Drummer/DrummerGenerator.h"
+#include "Engine/Limiter.h"
 
 using namespace juce;
 
@@ -193,6 +194,43 @@ int main (int argc, char** argv)
         for (size_t i = 0; ! different && i < na.size(); ++i)
             different = na[i].pitch != nb[i].pitch || na[i].start != nb[i].start;
         check (different, "changer la graine ne change rien");
+    }
+
+    // limiteur automatique : plafond jamais dépassé, signal calme intact (au retard près)
+    for (double sr : { 44100.0, 48000.0, 96000.0 })
+    {
+        Limiter lim (0.891f, 1.5, 80.0);
+        lim.prepare (sr);
+        const int n = (int) sr * 2, latency = lim.getLatency();
+        std::vector<float> l ((size_t) n), r ((size_t) n), ref ((size_t) n);
+        Random rng (42);
+
+        for (int i = 0; i < n; ++i)
+        {
+            const bool loud = i > n / 4 && i < n / 2;
+            const float spike = (loud && i % 3000 == 0) ? 4.0f : 0.0f;
+            ref[(size_t) i] = 0.3f * std::sin ((float) i * 0.05f);
+            l[(size_t) i] = ref[(size_t) i] * (loud ? 5.0f : 1.0f) + spike;
+            r[(size_t) i] = (rng.nextFloat() - 0.5f) * (loud ? 3.0f : 0.1f);
+        }
+
+        for (int pos = 0; pos < n; pos += 512)
+            lim.process (l.data() + pos, r.data() + pos, std::min (512, n - pos));
+
+        float peak = 0.0f, quietError = 0.0f;
+        for (int i = 0; i < n; ++i)
+            peak = std::max ({ peak, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]) });
+        for (int i = latency; i < n / 4; ++i)
+            quietError = std::max (quietError, std::abs (l[(size_t) i] - ref[(size_t) (i - latency)]));
+
+        check (peak <= 0.891f + 1.0e-6f, "limiteur : plafond dépassé (" + String (peak) + ")");
+        check (quietError < 1.0e-6f, "limiteur : signal calme modifié (" + String (quietError) + ")");
+
+        // retour au gain unité après la partie forte
+        float tailError = 0.0f;
+        for (int i = n - n / 8; i < n; ++i)
+            tailError = std::max (tailError, std::abs (l[(size_t) i] - ref[(size_t) (i - latency)]));
+        check (tailError < 1.0e-3f, "limiteur : le gain ne revient pas à l'unité"_u);
     }
 
     std::cout << (failures == 0 ? "TOUS LES TESTS PASSENT" : String (failures) + " ÉCHEC(S)"_u) << std::endl;
