@@ -1,0 +1,545 @@
+#include "MainComponent.h"
+#include "Utf8.h"
+
+using namespace juce;
+
+namespace
+{
+    const String songExtension = ".myband";
+
+    /** Export du mixage sur un thread de travail avec barre de progression. */
+    class ExportJob : public ThreadWithProgressWindow
+    {
+    public:
+        ExportJob (AudioEngine& e, const File& f, int bits)
+            : ThreadWithProgressWindow ("Export du mixage…"_u, true, true), engine (e), file (f), bitDepth (bits)
+        {
+            setStatusMessage ("Rendu de " + file.getFileName());
+        }
+
+        void run() override
+        {
+            ok = engine.renderToFile (file, bitDepth, [this] (double p)
+            {
+                setProgress (p);
+                return ! threadShouldExit();
+            }, error);
+        }
+
+        void threadComplete (bool) override
+        {
+            engine.endOfflineRender();
+
+            if (ok)
+            {
+                AlertWindow::showAsync (MessageBoxOptions()
+                                            .withIconType (MessageBoxIconType::InfoIcon)
+                                            .withTitle ("Export terminé"_u)
+                                            .withMessage ("Le mixage a été exporté :\n"_u + file.getFullPathName())
+                                            .withButton ("Afficher dans le Finder")
+                                            .withButton ("OK"),
+                                        [f = file] (int r) { if (r == 1) f.revealToUser(); });
+            }
+            else
+            {
+                AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Export", error);
+            }
+
+            delete this;
+        }
+
+    private:
+        AudioEngine& engine;
+        File file;
+        int bitDepth;
+        bool ok = false;
+        String error;
+    };
+}
+
+MainComponent::MainComponent (AppContext& c)
+    : ctx (c), controlBar (c), arrange (c), pianoRoll (c), loopBrowser (c), inspector (c), keyboardPanel (c)
+{
+    addAndMakeVisible (controlBar);
+    addAndMakeVisible (arrange);
+    addChildComponent (pianoRoll);
+    addChildComponent (loopBrowser);
+    addChildComponent (inspector);
+    addChildComponent (keyboardPanel);
+
+    controlBar.onSongMenu = [this] { showSongMenu(); };
+    controlBar.onSettings = [this] { showSettingsMenu(); };
+    controlBar.onToggleLoops = [this] { loopsVisible = ! loopsVisible; resized(); };
+    controlBar.onToggleKeyboard = [this] { setBottom (bottom == Bottom::keyboard ? Bottom::none : Bottom::keyboard); };
+    controlBar.onToggleEditor = [this] { setBottom (bottom == Bottom::editor ? Bottom::none : Bottom::editor); };
+    controlBar.onToggleInspector = [this] { setBottom (bottom == Bottom::inspector ? Bottom::none : Bottom::inspector); };
+    controlBar.isLoopsVisible = [this] { return loopsVisible; };
+    controlBar.isKeyboardVisible = [this] { return bottom == Bottom::keyboard; };
+    controlBar.isEditorVisible = [this] { return bottom == Bottom::editor; };
+    controlBar.isInspectorVisible = [this] { return bottom == Bottom::inspector; };
+
+    ctx.openEditor = [this] (const ValueTree& region)
+    {
+        if (region.isValid() && ! region.hasProperty (IDs::file))
+        {
+            pianoRoll.setRegion (region);
+            setBottom (Bottom::editor);
+        }
+    };
+
+    ctx.showTrackInspector = [this] { setBottom (Bottom::inspector); };
+
+    ctx.engine.onError = [] (const String& msg)
+    {
+        MessageManager::callAsync ([msg]
+        {
+            AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "MyBand", msg);
+        });
+    };
+
+    ctx.edit.addChangeListener (this);
+    ctx.project.state.addListener (this);
+
+    auto first = ctx.project.getTracks().getChild (0);
+    if (first.isValid())
+        ctx.edit.selectTrack (first[IDs::id]);
+
+    setWantsKeyboardFocus (true);
+    setBottom (Bottom::keyboard);
+    setSize (1280, 820);
+    startTimerHz (20);
+}
+
+MainComponent::~MainComponent()
+{
+    ctx.edit.removeChangeListener (this);
+    ctx.project.state.removeListener (this);
+    ctx.openEditor = nullptr;
+    ctx.showTrackInspector = nullptr;
+    ctx.engine.onError = nullptr;
+}
+
+void MainComponent::changeListenerCallback (ChangeBroadcaster*)
+{
+    ctx.engine.setSelectedTrack (ctx.edit.selectedTrackId);
+
+    auto r = ctx.edit.selectedRegion;
+    if (bottom == Bottom::editor && r.isValid() && ! r.hasProperty (IDs::file))
+        pianoRoll.setRegion (r);
+}
+
+void MainComponent::timerCallback()
+{
+    if (ctx.engine.isPlaying() && pianoRoll.isVisible())
+        pianoRoll.repaint();
+}
+
+void MainComponent::setBottom (Bottom b)
+{
+    bottom = b;
+
+    if (b == Bottom::editor && ! pianoRoll.getRegion().isValid())
+    {
+        auto r = ctx.edit.selectedRegion;
+        if (r.isValid() && ! r.hasProperty (IDs::file))
+            pianoRoll.setRegion (r);
+    }
+
+    resized();
+}
+
+void MainComponent::paint (Graphics& g)
+{
+    g.fillAll (Theme::background);
+}
+
+void MainComponent::resized()
+{
+    auto r = getLocalBounds();
+    controlBar.setBounds (r.removeFromTop (58));
+
+    loopBrowser.setVisible (loopsVisible);
+    if (loopsVisible)
+        loopBrowser.setBounds (r.removeFromRight (340));
+
+    pianoRoll.setVisible (bottom == Bottom::editor);
+    inspector.setVisible (bottom == Bottom::inspector);
+    keyboardPanel.setVisible (bottom == Bottom::keyboard);
+
+    if (bottom != Bottom::none)
+    {
+        const int h = bottom == Bottom::keyboard ? 190 : (bottom == Bottom::inspector ? 230 : jmax (260, getHeight() * 2 / 5));
+        auto area = r.removeFromBottom (h);
+        r.removeFromBottom (1);
+        pianoRoll.setBounds (area);
+        inspector.setBounds (area);
+        keyboardPanel.setBounds (area);
+    }
+
+    arrange.setBounds (r);
+}
+
+//==============================================================================
+bool MainComponent::keyPressed (const KeyPress& key)
+{
+    auto& p = ctx.project;
+    const auto mods = key.getModifiers();
+    const bool cmd = mods.isCommandDown();
+    const auto c = CharacterFunctions::toLowerCase (key.getTextCharacter());
+    const int code = key.getKeyCode();
+
+    if (cmd)
+    {
+        if (code == 'Z' || c == 'z') { if (mods.isShiftDown()) p.undo.redo(); else p.undo.undo(); return true; }
+        if (code == 'S' || c == 's') { if (mods.isShiftDown()) saveSongAs(); else saveSong(); return true; }
+        if (code == 'O' || c == 'o') { askToSaveIfNeeded ([this] (bool ok) { if (ok) openSong(); }); return true; }
+        if (code == 'N' || c == 'n') { askToSaveIfNeeded ([this] (bool ok) { if (ok) newSong(); }); return true; }
+        if (code == 'E' || c == 'e') { exportMix(); return true; }
+        if (code == 'I' || c == 'i') { importFile(); return true; }
+
+        auto region = ctx.edit.selectedRegion;
+        if ((code == 'D' || c == 'd') && region.isValid())
+        {
+            p.undo.beginNewTransaction ("Dupliquer");
+            ctx.edit.selectRegion (p.duplicateRegion (region));
+            return true;
+        }
+        if ((code == 'T' || c == 't') && region.isValid())
+        {
+            p.undo.beginNewTransaction ("Couper");
+            p.splitRegion (region, ctx.engine.getPositionBeats());
+            return true;
+        }
+        return false;
+    }
+
+    if (key == KeyPress::spaceKey)      { ctx.engine.togglePlay(); return true; }
+    if (key == KeyPress::returnKey || key == KeyPress::homeKey) { ctx.engine.returnToStart(); return true; }
+
+    if (key == KeyPress::deleteKey || key == KeyPress::backspaceKey)
+    {
+        auto region = ctx.edit.selectedRegion;
+        if (region.isValid())
+        {
+            p.undo.beginNewTransaction ("Supprimer la région"_u);
+            region.getParent().removeChild (region, &p.undo);
+            ctx.edit.selectRegion ({});
+            return true;
+        }
+        return false;
+    }
+
+    switch (c)
+    {
+        case 'r': ctx.engine.toggleRecord(); return true;
+        case 'c': p.state.setProperty (IDs::cycleEnabled, ! (bool) p.state[IDs::cycleEnabled], &p.undo); return true;
+        case 'k': p.state.setProperty (IDs::metronome, ! (bool) p.state[IDs::metronome], nullptr); return true;
+        case 'l': loopsVisible = ! loopsVisible; resized(); return true;
+        case 'e': setBottom (bottom == Bottom::editor ? Bottom::none : Bottom::editor); return true;
+        case 'b': setBottom (bottom == Bottom::inspector ? Bottom::none : Bottom::inspector); return true;
+        case 'p': setBottom (bottom == Bottom::keyboard ? Bottom::none : Bottom::keyboard); return true;
+        default: break;
+    }
+
+    return false;
+}
+
+//==============================================================================
+void MainComponent::updateTitle()
+{
+    if (onTitleChanged)
+        onTitleChanged ("MyBand — "_u + ctx.project.getName() + (dirty ? " •"_u : ""));
+}
+
+StringArray MainComponent::getRecentFiles() const
+{
+    RecentlyOpenedFilesList list;
+    list.restoreFromString (ctx.properties.getUserSettings()->getValue ("recentFiles"));
+    list.removeNonExistentFiles();
+    StringArray result;
+    for (int i = 0; i < list.getNumFiles(); ++i)
+        result.add (list.getFile (i).getFullPathName());
+    return result;
+}
+
+void MainComponent::addRecentFile (const File& f)
+{
+    RecentlyOpenedFilesList list;
+    list.restoreFromString (ctx.properties.getUserSettings()->getValue ("recentFiles"));
+    list.addFile (f);
+    ctx.properties.getUserSettings()->setValue ("recentFiles", list.toString());
+    ctx.properties.saveIfNeeded();
+}
+
+void MainComponent::showSongMenu()
+{
+    PopupMenu m;
+    m.addItem (1, "Nouveau morceau");
+    m.addItem (2, "Ouvrir…"_u);
+
+    auto recent = getRecentFiles();
+    PopupMenu recentMenu;
+    for (int i = 0; i < recent.size(); ++i)
+        recentMenu.addItem (100 + i, File (recent[i]).getFileNameWithoutExtension());
+    m.addSubMenu ("Morceaux récents"_u, recentMenu, ! recent.isEmpty());
+
+    m.addSeparator();
+    m.addItem (3, "Enregistrer");
+    m.addItem (4, "Enregistrer sous…"_u);
+    m.addSeparator();
+    m.addItem (5, "Importer un fichier audio ou MIDI…"_u);
+    m.addItem (6, "Exporter le mixage (WAV, AIFF, FLAC)…"_u);
+
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&controlBar.getSongButton()), [this, recent] (int r)
+    {
+        switch (r)
+        {
+            case 1: askToSaveIfNeeded ([this] (bool ok) { if (ok) newSong(); }); break;
+            case 2: askToSaveIfNeeded ([this] (bool ok) { if (ok) openSong(); }); break;
+            case 3: saveSong(); break;
+            case 4: saveSongAs(); break;
+            case 5: importFile(); break;
+            case 6: exportMix(); break;
+            default:
+                if (r >= 100 && r - 100 < recent.size())
+                {
+                    File f (recent[r - 100]);
+                    askToSaveIfNeeded ([this, f] (bool ok) { if (ok) openSongFile (f); });
+                }
+                break;
+        }
+    });
+}
+
+void MainComponent::showSettingsMenu()
+{
+    PopupMenu m;
+    m.addItem (1, "Réglages audio et MIDI…"_u);
+    m.addItem (2, "Gestionnaire de plugins (VST3 / AU / LV2)…"_u);
+    m.addSeparator();
+    m.addItem (3, "Aimanter à la grille"_u, true, ctx.edit.snap);
+    m.addSeparator();
+    m.addItem (4, "À propos de MyBand"_u);
+
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (&controlBar.getSettingsButton()), [this] (int r)
+    {
+        if (r == 1) showAudioSettings();
+        else if (r == 2) ctx.plugins.showPluginManager();
+        else if (r == 3) ctx.edit.snap = ! ctx.edit.snap;
+        else if (r == 4)
+            AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "MyBand " JUCE_APPLICATION_VERSION_STRING,
+                "Station audionumérique libre et multiplateforme.\n\n"_u
+                "Formats de plugins pris en charge : " + ctx.plugins.getFormatsDescription() + "\n\n"
+                "Raccourcis : Espace = lecture/stop, R = enregistrer, Entrée = début,\n"_u
+                "C = cycle, K = métronome, L = boucles, E = éditeur, B = réglages de piste,\n"_u
+                "P = clavier, Suppr = supprimer la région, Cmd+D = dupliquer,\n"_u
+                "Cmd+T = couper à la tête de lecture, Cmd+Z / Cmd+Maj+Z = annuler / rétablir.\n\n"_u
+                "Licence : AGPLv3. Construit avec JUCE.");
+    });
+}
+
+void MainComponent::showAudioSettings()
+{
+    auto* selector = new AudioDeviceSelectorComponent (ctx.deviceManager, 0, 2, 0, 2, true, false, true, false);
+    selector->setSize (520, 480);
+
+    DialogWindow::LaunchOptions o;
+    o.content.setOwned (selector);
+    o.dialogTitle = "Réglages audio et MIDI"_u;
+    o.dialogBackgroundColour = Theme::panel;
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+
+    if (auto* w = o.launchAsync())
+    {
+        Component::SafePointer<DialogWindow> sp (w);
+        w->enterModalState (true, ModalCallbackFunction::create ([this] (int)
+        {
+            if (auto xml = ctx.deviceManager.createStateXml())
+            {
+                ctx.properties.getUserSettings()->setValue ("audioDevice", xml.get());
+                ctx.properties.saveIfNeeded();
+            }
+        }), false);
+    }
+}
+
+//==============================================================================
+void MainComponent::askToSaveIfNeeded (std::function<void (bool)> onDone)
+{
+    if (! dirty)
+    {
+        onDone (true);
+        return;
+    }
+
+    AlertWindow::showAsync (MessageBoxOptions()
+                                .withIconType (MessageBoxIconType::QuestionIcon)
+                                .withTitle ("Enregistrer les modifications ?")
+                                .withMessage ("Le morceau « "_u + ctx.project.getName() + " » a été modifié."_u)
+                                .withButton ("Enregistrer")
+                                .withButton ("Ne pas enregistrer")
+                                .withButton ("Annuler")
+                                .withAssociatedComponent (this),
+                            [this, onDone] (int r)
+    {
+        if (r == 1)      saveSong (onDone);
+        else if (r == 2) onDone (true);
+        else             onDone (false);
+    });
+}
+
+void MainComponent::newSong()
+{
+    ctx.engine.stop();
+    ctx.engine.returnToStart();
+    PluginWindows::closeAll();
+    pianoRoll.setRegion ({});
+    ctx.edit.selectRegion ({});
+    ctx.project.resetToNew();
+    ctx.edit.selectTrack (ctx.project.getTracks().getChild (0)[IDs::id]);
+    dirty = false;
+    updateTitle();
+}
+
+void MainComponent::openSong()
+{
+    chooser = std::make_unique<FileChooser> ("Ouvrir un morceau",
+                                             File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand"),
+                                             "*" + songExtension);
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
+    {
+        if (fc.getResult().existsAsFile())
+            openSongFile (fc.getResult());
+    });
+}
+
+void MainComponent::openSongFile (const File& f)
+{
+    ctx.engine.stop();
+    PluginWindows::closeAll();
+    pianoRoll.setRegion ({});
+    ctx.edit.selectRegion ({});
+
+    String error;
+    if (! ctx.project.loadFrom (f, error))
+    {
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Ouverture impossible", error);
+        return;
+    }
+
+    ctx.engine.returnToStart();
+    ctx.edit.selectTrack (ctx.project.getTracks().getChild (0)[IDs::id]);
+    addRecentFile (f);
+    dirty = false;
+    updateTitle();
+}
+
+void MainComponent::saveSong (std::function<void (bool)> onDone)
+{
+    if (ctx.project.getFile() == File())
+    {
+        saveSongAs (onDone);
+        return;
+    }
+
+    const bool ok = ctx.project.saveTo (ctx.project.getFile());
+
+    if (ok)
+    {
+        addRecentFile (ctx.project.getFile());
+        dirty = false;
+        updateTitle();
+    }
+    else
+    {
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Enregistrement impossible",
+                                          ctx.project.getFile().getFullPathName());
+    }
+
+    if (onDone)
+        onDone (ok);
+}
+
+void MainComponent::saveSongAs (std::function<void (bool)> onDone)
+{
+    auto folder = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand");
+    folder.createDirectory();
+
+    chooser = std::make_unique<FileChooser> ("Enregistrer le morceau",
+                                             folder.getChildFile (ctx.project.getName() + songExtension),
+                                             "*" + songExtension);
+    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
+                          [this, onDone] (const FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == File())
+        {
+            if (onDone) onDone (false);
+            return;
+        }
+
+        f = f.withFileExtension (songExtension);
+        const bool ok = ctx.project.saveTo (f);
+
+        if (ok)
+        {
+            addRecentFile (f);
+            dirty = false;
+            updateTitle();
+        }
+
+        if (onDone)
+            onDone (ok);
+    });
+}
+
+void MainComponent::importFile()
+{
+    chooser = std::make_unique<FileChooser> ("Importer un fichier audio ou MIDI",
+                                             File::getSpecialLocation (File::userMusicDirectory),
+                                             "*.wav;*.aif;*.aiff;*.caf;*.flac;*.mp3;*.ogg;*.mid;*.midi");
+    chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (! f.existsAsFile())
+            return;
+
+        const auto ext = f.getFileExtension().toLowerCase();
+        const double bar = ctx.beatsPerBar();
+        const double beat = std::floor (ctx.engine.getPositionBeats() / bar) * bar;
+        arrange.dropLoop (f, LoopLibrary::bpmFromName (f.getFileNameWithoutExtension()),
+                          f.getParentDirectory().getFileName(), ext == ".mid" || ext == ".midi",
+                          arrange.numTracks(), beat);
+    });
+}
+
+void MainComponent::exportMix()
+{
+    if (ctx.project.getEndBeat() <= 0)
+    {
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "Export", "Le morceau est vide : rien à exporter."_u);
+        return;
+    }
+
+    auto base = ctx.project.getFile() != File() ? ctx.project.getFile().getParentDirectory()
+                                                : File::getSpecialLocation (File::userMusicDirectory);
+
+    chooser = std::make_unique<FileChooser> ("Exporter le mixage", base.getChildFile (ctx.project.getName() + ".wav"),
+                                             "*.wav;*.aiff;*.flac");
+    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == File())
+            return;
+
+        const auto ext = f.getFileExtension().toLowerCase();
+        if (ext != ".wav" && ext != ".aif" && ext != ".aiff" && ext != ".flac")
+            f = f.withFileExtension (".wav");
+
+        ctx.engine.beginOfflineRender();
+        (new ExportJob (ctx.engine, f, 24))->launchThread();
+    });
+}

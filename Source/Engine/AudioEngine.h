@@ -1,0 +1,228 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include "Model/Project.h"
+#include "AudioClipCache.h"
+#include "PluginHost.h"
+
+/** Le moteur audio de MyBand.
+
+    - Écoute le modèle (ValueTree) et en compile un « snapshot » immuable, en échantillons,
+      que le thread audio lit sans toucher au modèle.
+    - Possède un TrackPlayer par piste : instrument (intégré ou plugin), chaîne d'effets,
+      volume/pan/mute/solo, envois réverb/écho.
+    - Gère le transport (lecture, cycle, enregistrement audio et MIDI), le métronome,
+      la pré-écoute des boucles et l'export hors-ligne du mixage.
+
+    Règle de threading : tout ce que lit le thread audio est protégé par `graphLock`,
+    que le thread principal ne prend que brièvement (échanges de pointeurs). Les opérations
+    coûteuses (chargement de plugins, rééchantillonnage) sont faites hors du verrou. */
+class AudioEngine : public juce::AudioIODeviceCallback,
+                    public juce::AudioPlayHead,
+                    private juce::ValueTree::Listener,
+                    private juce::AsyncUpdater
+{
+public:
+    AudioEngine (Project&, PluginHost&, juce::AudioDeviceManager&, juce::AudioFormatManager&);
+    ~AudioEngine() override;
+
+    AudioClipCache clipCache;
+    juce::MidiKeyboardState keyboardState;
+
+    //==============================================================================
+    // Transport
+    void play();
+    void stop();
+    void togglePlay()                          { if (isPlaying()) stop(); else play(); }
+    void toggleRecord();
+    void returnToStart()                       { setPositionBeats (0.0); }
+    bool isPlaying() const                     { return playing.load(); }
+    bool isRecording() const                   { return recording.load(); }
+    double getPositionBeats() const;
+    void setPositionBeats (double beats);
+
+    void setSelectedTrack (int trackId)        { selectedTrack = trackId; }
+    int getSelectedTrack() const               { return selectedTrack.load(); }
+
+    float getTrackLevel (int trackId) const;
+    float getMasterLevel() const               { return masterLevel.load(); }
+
+    //==============================================================================
+    // Pré-écoute de la bibliothèque de boucles
+    void startPreviewAudio (const juce::File& file, double sourceBpm);
+    void startPreviewMidi (const std::vector<NoteData>& notes, double lengthBeats, const juce::String& preset);
+    void stopPreview();
+
+    //==============================================================================
+    // Plugins
+    juce::AudioProcessor* getInstrumentProcessor (int trackId) const;
+    juce::AudioProcessor* getEffectProcessor (int trackId, const juce::ValueTree& pluginNode) const;
+    juce::String getTrackLoadError (int trackId) const;
+
+    /** Sauve l'état de chaque plugin dans le modèle (avant enregistrement du morceau). */
+    void storePluginStates();
+
+    //==============================================================================
+    // Export hors-ligne (renderToFile s'exécute sur un thread de travail)
+    void beginOfflineRender();
+    bool renderToFile (const juce::File& file, int bitDepth,
+                       const std::function<bool (double)>& progressCallback, juce::String& error);
+    void endOfflineRender();
+
+    double getSampleRate() const               { return sampleRate > 0 ? sampleRate : 44100.0; }
+    juce::File getRecordingsFolder() const;
+
+    std::function<void (const juce::String&)> onError;
+
+    /** Force la recompilation immédiate (sinon asynchrone). */
+    void rebuildNow()                          { handleUpdateNowIfNeeded(); }
+
+    //==============================================================================
+    // AudioIODeviceCallback
+    void audioDeviceIOCallbackWithContext (const float* const* inputChannelData, int numInputChannels,
+                                           float* const* outputChannelData, int numOutputChannels,
+                                           int numSamples, const juce::AudioIODeviceCallbackContext&) override;
+    void audioDeviceAboutToStart (juce::AudioIODevice*) override;
+    void audioDeviceStopped() override;
+
+    // AudioPlayHead (pour les plugins synchronisés au tempo)
+    juce::Optional<PositionInfo> getPosition() const override;
+
+private:
+    //==============================================================================
+    struct CompiledAudioRegion
+    {
+        AudioClipCache::BufferPtr buffer;
+        juce::int64 start = 0, end = 0, offset = 0;
+        bool looped = false;
+        float gain = 1.0f;
+    };
+
+    struct MidiEvent
+    {
+        juce::int64 time;
+        int note, velocity;
+        bool isOn;
+    };
+
+    struct CompiledTrack
+    {
+        int trackId = 0;
+        std::vector<CompiledAudioRegion> audio;
+        std::vector<MidiEvent> midi;
+    };
+
+    struct Snapshot
+    {
+        double sampleRate = 0.0, samplesPerBeat = 0.0, tempo = 120.0;
+        int numerator = 4, denominator = 4;
+        bool cycleEnabled = false;
+        juce::int64 cycleStart = 0, cycleEnd = 0;
+        std::vector<CompiledTrack> tracks;
+    };
+
+    struct Effect
+    {
+        juce::ValueTree node;
+        juce::String key;
+        std::unique_ptr<juce::AudioProcessor> processor;
+        std::atomic<bool> bypass { false };
+    };
+
+    struct TrackPlayer
+    {
+        int trackId = 0;
+        bool isMidi = false;
+        std::atomic<float> volume { 0.8f }, pan { 0.0f }, reverbSend { 0.0f }, echoSend { 0.0f };
+        std::atomic<bool> mute { false }, solo { false }, monitor { false };
+        std::atomic<float> level { 0.0f };
+
+        juce::ValueTree instrumentNode;
+        juce::String instrumentKey;
+        std::unique_ptr<juce::AudioProcessor> instrument;
+        std::vector<std::unique_ptr<Effect>> effects;
+        juce::String loadError;
+
+        juce::AudioBuffer<float> buffer;
+        juce::MidiBuffer midi;
+        const CompiledTrack* compiled = nullptr;
+        float lastGainL = 0.0f, lastGainR = 0.0f;
+    };
+
+    //==============================================================================
+    Project& project;
+    PluginHost& pluginHost;
+    juce::AudioDeviceManager& deviceManager;
+
+    juce::CriticalSection graphLock;
+    std::vector<std::unique_ptr<TrackPlayer>> players;
+    std::unique_ptr<Snapshot> snapshot;
+
+    double sampleRate = 0.0;
+    int blockSize = 512;
+
+    std::atomic<bool> playing { false }, recording { false }, offline { false };
+    std::atomic<bool> needsAllNotesOff { false };
+    std::atomic<juce::int64> position { 0 };
+    std::atomic<int> selectedTrack { -1 };
+    std::atomic<float> masterVolume { 0.8f }, masterLevel { 0.0f };
+    std::atomic<bool> metronomeOn { false };
+
+    juce::MidiMessageCollector midiCollector;
+    juce::MidiBuffer liveMidi, chunkMidi, emptyMidi;
+    juce::AudioBuffer<float> masterBuffer, reverbBus, echoBus, previewScratch;
+
+    // Effets de master (envois)
+    juce::Reverb reverb;
+    juce::AudioBuffer<float> echoLine;
+    int echoWritePos = 0;
+
+    // Métronome
+    int clickSamplesLeft = 0;
+    float clickPhase = 0.0f, clickFreq = 1000.0f;
+
+    // Pré-écoute
+    AudioClipCache::BufferPtr previewBuffer;
+    std::vector<MidiEvent> previewEvents;
+    std::unique_ptr<juce::AudioProcessor> previewSynth;
+    juce::int64 previewLength = 0, previewPos = 0;
+
+    // Enregistrement
+    juce::TimeSliceThread writerThread { "MyBand Recorder" };
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> recordWriter;
+    juce::File recordFile;
+    int recordTrackId = -1;
+    bool recordIsMidi = false;
+    juce::int64 recordStart = 0, recordedSamples = 0;
+    std::vector<std::pair<juce::int64, juce::MidiMessage>> recordedMidi;
+
+    //==============================================================================
+    void renderBlock (juce::AudioBuffer<float>& out, int numSamples,
+                      const float* const* inputs, int numInputs, bool live);
+    void renderChunk (juce::AudioBuffer<float>& out, int outOffset, int numSamples, juce::int64 pos,
+                      const float* const* inputs, int numInputs, int inputOffset, bool live);
+    void addAudioRegions (TrackPlayer&, juce::int64 pos, int numSamples);
+    void addMidiEvents (TrackPlayer&, juce::int64 pos, int numSamples);
+    void renderMetronome (juce::AudioBuffer<float>& out, int outOffset, int numSamples, juce::int64 pos);
+    void renderPreview (juce::AudioBuffer<float>& out, int outOffset, int numSamples);
+    void processMasterEffects (juce::AudioBuffer<float>& out, int outOffset, int numSamples);
+
+    void finishRecording();
+    void prepareAll();
+
+    // Compilation du modèle
+    void handleAsyncUpdate() override;
+    std::unique_ptr<Snapshot> compileSnapshot (double sr);
+    void syncPlayers (std::unique_ptr<Snapshot> newSnapshot);
+    void applyTrackParams (TrackPlayer&, const juce::ValueTree& track);
+    TrackPlayer* findPlayer (int trackId) const;
+    std::unique_ptr<juce::AudioProcessor> createProcessor (const juce::ValueTree& node, juce::String& error);
+    void destroyProcessors (std::vector<std::unique_ptr<juce::AudioProcessor>>&);
+
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override              { triggerAsyncUpdate(); }
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override       { triggerAsyncUpdate(); }
+    void valueTreeChildOrderChanged (juce::ValueTree&, int, int) override               { triggerAsyncUpdate(); }
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)
+};

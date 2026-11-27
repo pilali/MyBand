@@ -1,0 +1,84 @@
+#pragma once
+
+#include <JuceHeader.h>
+
+/** Identifiants des nœuds et propriétés du modèle (ValueTree).
+
+    PROJECT
+      ├─ TRACKS
+      │    └─ TRACK            (id, name, type = "audio" | "midi", volume, pan, …)
+      │         ├─ INSTRUMENT  (kind = "builtin" | "plugin", preset | desc + state)
+      │         ├─ EFFECTS
+      │         │    └─ PLUGIN (desc, state, bypass)
+      │         └─ REGION      (start, length, offset, file | NOTE…)
+      │              └─ NOTE   (pitch, start, length, velocity)
+*/
+namespace IDs
+{
+   #define MYBAND_ID(name) inline const juce::Identifier name { #name };
+
+    // Nœuds
+    MYBAND_ID (PROJECT)
+    MYBAND_ID (TRACKS)
+    MYBAND_ID (TRACK)
+    MYBAND_ID (REGION)
+    MYBAND_ID (NOTE)
+    MYBAND_ID (INSTRUMENT)
+    MYBAND_ID (EFFECTS)
+    MYBAND_ID (PLUGIN)
+
+    // Projet
+    MYBAND_ID (name)
+    MYBAND_ID (tempo)
+    MYBAND_ID (numerator)
+    MYBAND_ID (denominator)
+    MYBAND_ID (key)
+    MYBAND_ID (cycleEnabled)
+    MYBAND_ID (cycleStart)
+    MYBAND_ID (cycleEnd)
+    MYBAND_ID (masterVolume)
+    MYBAND_ID (metronome)
+    MYBAND_ID (nextId)
+    MYBAND_ID (version)
+
+    // Piste
+    MYBAND_ID (id)
+    MYBAND_ID (type)
+    MYBAND_ID (colour)
+    MYBAND_ID (volume)
+    MYBAND_ID (pan)
+    MYBAND_ID (mute)
+    MYBAND_ID (solo)
+    MYBAND_ID (monitor)
+    MYBAND_ID (reverbSend)
+    MYBAND_ID (echoSend)
+
+    // Région
+    MYBAND_ID (start)
+    MYBAND_ID (length)
+    MYBAND_ID (offset)
+    MYBAND_ID (file)
+    MYBAND_ID (sourceBpm)
+    MYBAND_ID (gain)
+    MYBAND_ID (looped)
+    MYBAND_ID (contentLength)
+
+    // Note
+    MYBAND_ID (pitch)
+    MYBAND_ID (velocity)
+
+    // Instrument / plugin
+    MYBAND_ID (kind)
+    MYBAND_ID (preset)
+    MYBAND_ID (desc)
+    MYBAND_ID (state)
+    MYBAND_ID (bypass)
+
+   #undef MYBAND_ID
+}
+
+namespace TrackTypes
+{
+    inline const juce::String audio { "audio" };
+    inline const juce::String midi  { "midi" };
+}
