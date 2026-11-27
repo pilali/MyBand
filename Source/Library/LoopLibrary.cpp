@@ -1,4 +1,5 @@
 #include "LoopLibrary.h"
+#include "Platform.h"
 #include "Utf8.h"
 #include "Engine/BuiltinInstrument.h"
 #include <regex>
@@ -29,7 +30,7 @@ LoopLibrary::~LoopLibrary()
 
 File LoopLibrary::getDefaultFolder()
 {
-    return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand").getChildFile ("Boucles");
+    return Platform::getUserFolder().getChildFile ("Boucles");
 }
 
 Array<File> LoopLibrary::getFolders() const

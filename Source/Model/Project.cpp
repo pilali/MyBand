@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "Platform.h"
 #include "Utf8.h"
 #include "SongSections.h"
 
@@ -54,7 +55,7 @@ File Project::pluginFilesFolderFor (const File& songFile)
     if (songFile != File())
         return songFile.getSiblingFile (songFile.getFileNameWithoutExtension() + " - Fichiers");
 
-    return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand").getChildFile ("Fichiers de plugins");
+    return Platform::getUserFolder().getChildFile ("Fichiers de plugins");
 }
 
 void Project::copyPluginFiles (const File& from, const File& to) const

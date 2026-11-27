@@ -1,4 +1,5 @@
 #include "TrackInspector.h"
+#include "Platform.h"
 #include "Utf8.h"
 #include "Engine/BuiltinInstrument.h"
 
@@ -120,6 +121,7 @@ TrackInspector::TrackInspector (AppContext& c) : ctx (c)
 
     addEffectButton.onClick = [this] { showAddEffectMenu(); };
     addAndMakeVisible (addEffectButton);
+    addEffectButton.setEnabled (! Platform::isMobile);   // pas de plugins d'effet sur Android
 
     bindKnob (volume, IDs::volume, 0.0, 1.2, 0.8);
     bindKnob (pan, IDs::pan, -1.0, 1.0, 0.0);
@@ -274,7 +276,8 @@ void TrackInspector::showInstrumentMenu()
     PluginHost::addPluginsToMenu (plugins, instruments, 1000);
     m.addSeparator();
     m.addSubMenu ("Plugins (VST3 / AU / LV2)", plugins, instruments.size() > 0);
-    m.addItem (1, "Rechercher des plugins…"_u);
+    if (! Platform::isMobile)
+        m.addItem (1, "Rechercher des plugins…"_u);
 
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&instrumentButton), [this, presets, instruments] (int r)
     {

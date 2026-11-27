@@ -6,3 +6,7 @@ build-*/
 .idea/
 compile_commands.json
 .cache/
+# projet Android généré par android/generate.py
+android/MyBand.jucer
+android/Builds/
+android/JuceLibraryCode/

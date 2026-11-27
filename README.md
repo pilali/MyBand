@@ -44,6 +44,18 @@ Sous Windows, les interfaces modgui utilisent WebView2 : installez le paquet NuG
 
 GTK et WebKitGTK ne servent qu'à la compilation : à l'exécution, ils sont chargés s'ils sont présents (sinon les interfaces modgui sont simplement indisponibles). LADSPA est désactivé si `ladspa.h` est absent.
 
+### Android
+
+Le CMake de JUCE ne sait pas produire d'application Android : `android/generate.py` écrit un projet Projucer (sources de `Source/`, sans hébergement de plugins ni navigateur intégré) et en tire, avec le Projucer de JUCE, un projet Gradle dans `android/Builds/Android`. La CI construit ainsi l'APK (arm64, Android 8 ou plus) ; voir le job `android` de `.github/workflows/build.yml`.
+
+```bash
+cmake -S libs/JUCE -B build-projucer -DJUCE_BUILD_EXTRAS=ON && cmake --build build-projucer --target Projucer
+python3 android/generate.py --projucer <chemin du Projucer>
+cd android/Builds/Android && ./gradlew assembleRelease_Release   # SDK Android, NDK 28.1, Java 17
+```
+
+Sur Android : pas de plugins tiers (instruments et effets intégrés seulement), morceaux, enregistrements et exports dans le dossier de l'application (l'export propose de partager le fichier), import de fichiers audio ou MIDI par le sélecteur de documents, appui long à la place du clic droit, autorisation du micro demandée au premier lancement. Sans clé de signature fournie à la CI (secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), l'APK est signé avec une clé de débogage différente à chaque série : désinstaller la version précédente avant d'installer la nouvelle.
+
 Quelques défauts de JUCE dans l'hébergement LV2 et le navigateur intégré sous Linux sont corrigés par les fichiers de `patches/`, appliqués automatiquement au sous-module par CMake.
 
 L'application se trouve dans `build/MyBand_artefacts/Release/`.

@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "Platform.h"
 #include "Utf8.h"
 #include "BuiltinInstrument.h"
 
@@ -252,7 +253,7 @@ File AudioEngine::getRecordingsFolder() const
     if (projectFile != File())
         return projectFile.getSiblingFile (projectFile.getFileNameWithoutExtension() + " - Audio");
 
-    return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand").getChildFile ("Enregistrements");
+    return Platform::getUserFolder().getChildFile ("Enregistrements");
 }
 
 float AudioEngine::getTrackLevel (int trackId) const

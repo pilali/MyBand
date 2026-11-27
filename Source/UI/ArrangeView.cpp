@@ -4,6 +4,7 @@
 #include "Drummer/DrummerManager.h"
 #include "Model/SongSections.h"
 #include "SectionsPanel.h"
+#include "Platform.h"
 
 using namespace juce;
 
@@ -200,8 +201,14 @@ void TrackHeader::mouseDown (const MouseEvent& e)
     ctx.edit.selectTrack (track[IDs::id]);
 
     if (e.mods.isPopupMenu())
+    {
         showMenu();
-    else if (iconArea.contains (e.getPosition()) && ctx.showTrackInspector)
+        return;
+    }
+
+    Platform::armLongPress (*this, e, [this] { showMenu(); });   // écrans tactiles : appui long = clic droit
+
+    if (iconArea.contains (e.getPosition()) && ctx.showTrackInspector)
         ctx.showTrackInspector();
 }
 
@@ -393,6 +400,9 @@ void TimelineRuler::mouseDown (const MouseEvent& e)
     {
         mode = DragMode::none;
         const int index = beat < SongSections::getSongEndBeat (ctx.project) ? SongSections::indexAtBeat (ctx.project, beat) : -1;
+
+        if (index >= 0)
+            Platform::armLongPress (*this, e, [this, index] { showSectionMenu (index); });
 
         if (e.mods.isPopupMenu())
         {
@@ -895,6 +905,13 @@ void TrackLanes::mouseDown (const MouseEvent& e)
         dragMode = DragMode::none;
         return;
     }
+
+    // écrans tactiles : appui long = clic droit (le doigt n'a pas bougé, rien n'a été déplacé)
+    Platform::armLongPress (*this, e, [this, region]
+    {
+        dragMode = DragMode::none;
+        showRegionMenu (region);
+    });
 
     dragMode = m;
     dragRegion = region;
@@ -1404,7 +1421,8 @@ void ArrangeView::addTrackFromMenu()
     m.addSubMenu ("Instrument plugin (VST3 / AU / LV2)", pluginMenu, instruments.size() > 0);
     m.addItem (2, "Enregistreur audio (micro, guitare…)"_u);
     m.addSeparator();
-    m.addItem (3, "Rechercher des plugins…"_u);
+    if (! Platform::isMobile)
+        m.addItem (3, "Rechercher des plugins…"_u);
 
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&addTrackButton), [this, presets, instruments] (int r)
     {

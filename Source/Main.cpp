@@ -1,4 +1,5 @@
 #include <JuceHeader.h>
+#include "Platform.h"
 #include "Utf8.h"
 #include "Model/Project.h"
 #include "Engine/AudioEngine.h"
@@ -33,9 +34,20 @@ public:
         formatManager.registerBasicFormats();
 
         auto savedDevice = properties.getUserSettings()->getXmlValue ("audioDevice");
+
+       #if JUCE_ANDROID
+        // le micro demande une autorisation : sortie seule d'abord, entrées ajoutées une fois l'accès accordé
+        deviceManager.initialise (0, 2, nullptr, true);
+        RuntimePermissions::request (RuntimePermissions::recordAudio, [this] (bool granted)
+        {
+            if (granted)
+                deviceManager.initialise (2, 2, nullptr, true);
+        });
+       #else
         const auto err = deviceManager.initialise (2, 2, savedDevice.get(), true);
         if (err.isNotEmpty())
             DBG ("Audio : " << err);
+       #endif
 
         for (auto& midiIn : MidiInput::getAvailableDevices())
             deviceManager.setMidiInputDeviceEnabled (midiIn.identifier, true);
@@ -423,9 +435,21 @@ public:
             content->onTitleChanged = [this] (const String& t) { setName (t); };
             setUsingNativeTitleBar (true);
             setContentOwned (content, true);
+
+           #if JUCE_ANDROID
+            // plein écran ; l'interface, pensée pour une tablette, est réduite si l'écran est plus petit
+            if (auto* display = Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            {
+                const auto area = display->userArea;
+                const auto scale = jmin (1.0, area.getWidth() / 1000.0, area.getHeight() / 620.0);
+                Desktop::getInstance().setGlobalScaleFactor ((float) scale);
+            }
+            setFullScreen (true);
+           #else
             setResizable (true, true);
             setResizeLimits (900, 600, 10000, 10000);
             centreWithSize (getWidth(), getHeight());
+           #endif
             setVisible (true);
             content->grabKeyboardFocus();
             setName ("MyBand — "_u + ctx.project.getName());

@@ -59,6 +59,7 @@ private:
     void setBottom (Bottom);
     void showSongMenu();
     void showSettingsMenu();
+    static juce::File getSongsFolder();
     void showAudioSettings();
     void updateTitle();
     void addRecentFile (const juce::File&);
