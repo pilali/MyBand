@@ -44,6 +44,9 @@ private:
     juce::ApplicationProperties& properties;
     std::unique_ptr<juce::DocumentWindow> managerWindow;
 
+    juce::FileSearchPath getLv2SearchPaths (juce::AudioPluginFormat&) const;
+    void loadLv2SearchPaths();
+    void updateModGuiSearchPaths();
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 };
 
@@ -51,7 +54,14 @@ private:
 /** Fenêtres flottantes contenant l'interface graphique des plugins. */
 namespace PluginWindows
 {
-    void show (juce::AudioProcessor* processor, const juce::String& title);
+    /** Accès au bypass de MyBand pour un effet (relié au footswitch des modgui). */
+    struct BypassAccess
+    {
+        std::function<bool()> get;
+        std::function<void (bool)> set;
+    };
+
+    void show (juce::AudioProcessor* processor, const juce::String& title, BypassAccess bypass = {});
     void closeFor (juce::AudioProcessor* processor);
     void closeAll();
 }

@@ -4,6 +4,7 @@
 
 - Pistes **audio** (enregistrement micro/guitare) et pistes **d'instrument MIDI**
 - Hébergement de plugins **VST3**, **Audio Unit** (macOS) et **LV2** (et LADSPA sous Linux), pour les instruments comme pour les effets
+- Interfaces **modgui** (MOD Devices) des plugins LV2 sous Linux et macOS : la pédale s'affiche comme sur MOD, et son footswitch commande le bypass de l'effet. Un bouton permet de revenir à l'interface propre au plugin.
 - 7 **instruments intégrés** utilisables sans aucun plugin : piano, piano électrique, orgue, synthé lead, nappe, basse, batterie
 - **Batteur virtuel** : 7 batteurs aux styles différents (pop rock, funk, hip-hop, électro, jazz, ballade, hard rock) qui jouent automatiquement des régions de batterie, et 6 kits acoustiques ou électroniques. Voir plus bas.
 - **Bibliothèque de boucles** : catégories, recherche, pré-écoute au tempo du morceau, glisser-déposer. Les boucles audio sont calées sur le tempo et les boucles MIDI importées en notes éditables. Les Apple Loops installées peuvent être ajoutées.
@@ -32,8 +33,13 @@ Sous Linux, installez d'abord les dépendances de JUCE :
 ```bash
 sudo apt install libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
   libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
-  libxrender-dev libgl1-mesa-dev libcurl4-openssl-dev ladspa-sdk
+  libxrender-dev libgl1-mesa-dev libcurl4-openssl-dev ladspa-sdk \
+  libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
+
+GTK et WebKitGTK ne servent qu'à la compilation : à l'exécution, ils sont chargés s'ils sont présents (sinon les interfaces modgui sont simplement indisponibles). LADSPA est désactivé si `ladspa.h` est absent.
+
+Quelques défauts de JUCE dans l'hébergement LV2 et le navigateur intégré sous Linux sont corrigés par les fichiers de `patches/`, appliqués automatiquement au sous-module par CMake.
 
 L'application se trouve dans `build/MyBand_artefacts/Release/`.
 
@@ -95,7 +101,17 @@ Un morceau est un fichier XML `.myband`. Les fichiers audio sont référencés p
 - Batteur virtuel : les kits intégrés sont synthétisés (pas d'échantillons), donc moins réalistes qu'un kit échantillonné. Pour un son acoustique réaliste, utilisez un plugin de batterie General MIDI (par exemple DrumGizmo en LV2). Les régions de batteur ne suivent pas encore le rythme d'une autre piste (basse…).
 - VST2 non pris en charge (SDK plus distribué par Steinberg)
 - Les plugins sont scannés dans le processus de l'application : un plugin défectueux peut la faire planter pendant le scan (il est alors mis de côté au scan suivant)
+- Plugins LV2 qui exigent une taille de bloc fixe ou une puissance de 2 (`buf-size:fixedBlockLength`, `powerOf2BlockLength`, fréquent chez MOD) : refusés au chargement
+- modgui : pas encore de sélection de fichiers (modèles AIDA-X, IR…) ni d'affichage des sorties surveillées (vumètres, accordeur) ; pas de modgui sous Windows
+
+### Diagnostic
+
+- `MyBand --test-plugins [filtre] [--editors]` charge chaque plugin connu, le fait jouer quelques blocs et sauve son état (et ouvre son éditeur avec `--editors`). La dernière ligne affichée avant un crash désigne le plugin fautif.
+- `MyBand --test-modgui <filtre>` ouvre tour à tour l'interface modgui des plugins dont le nom contient le filtre et affiche les erreurs de la page.
+- `MyBand --modgui-json <uri>` affiche la description du plugin au format de mod-ui.
 
 ## Licence
 
 MyBand est distribué sous **GNU AGPL v3** (voir `LICENSE`), licence imposée par la version open source de [JUCE](https://juce.com). Voir `docs/ARCHITECTURE.md` pour l'organisation du code.
+
+Le moteur d'affichage des modgui (`Resources/modgui`, hors `myband/`) provient de [mod-ui](https://github.com/mod-audio/mod-ui) (MOD Audio, AGPL v3), avec jQuery, mustache.js et sprintf.js sous leurs licences respectives.

@@ -38,7 +38,15 @@ TrackInspector::EffectRow::EffectRow (TrackInspector& o, ValueTree n) : owner (o
     {
         auto* proc = owner.ctx.engine.getEffectProcessor (owner.track[IDs::id], node);
         if (proc != nullptr)
-            PluginWindows::show (proc, PluginHost::getDisplayName (node) + " — "_u + owner.track[IDs::name].toString());
+        {
+            // le footswitch des interfaces modgui commande le bypass de l'effet
+            PluginWindows::BypassAccess bypass;
+            bypass.get = [n = node] { return (bool) n[IDs::bypass]; };
+            bypass.set = [n = node, &undo = owner.ctx.project.undo] (bool b) mutable { n.setProperty (IDs::bypass, b, &undo); };
+
+            PluginWindows::show (proc, PluginHost::getDisplayName (node) + " — "_u + owner.track[IDs::name].toString(),
+                                 std::move (bypass));
+        }
     };
 
     up.setTooltip ("Monter dans la chaîne"_u);

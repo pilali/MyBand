@@ -6,7 +6,38 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
 
+# Correctifs locaux de JUCE (patches/juce-*.patch), appliqués au sous-module s'ils ne le sont pas déjà.
+find_package(Git QUIET)
+file(GLOB MYBAND_JUCE_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-*.patch)
+list(SORT MYBAND_JUCE_PATCHES)
+foreach(patch IN LISTS MYBAND_JUCE_PATCHES)
+    execute_process(COMMAND ${GIT_EXECUTABLE} apply --reverse --check ${patch}
+                    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libs/JUCE
+                    RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
+    if(NOT already_applied EQUAL 0)
+        execute_process(COMMAND ${GIT_EXECUTABLE} apply ${patch}
+                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libs/JUCE
+                        RESULT_VARIABLE apply_failed)
+        if(apply_failed)
+            message(FATAL_ERROR "Impossible d'appliquer ${patch} à JUCE")
+        endif()
+        message(STATUS "Correctif JUCE appliqué : ${patch}")
+    endif()
+endforeach()
+
 add_subdirectory(libs/JUCE)
+
+# LADSPA (Linux) : activé seulement si l'en-tête ladspa.h est présent (paquet ladspa-sdk).
+set(MYBAND_LADSPA 0)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckIncludeFileCXX)
+    check_include_file_cxx(ladspa.h MYBAND_HAS_LADSPA_H)
+    if(MYBAND_HAS_LADSPA_H)
+        set(MYBAND_LADSPA 1)
+    else()
+        message(STATUS "ladspa.h introuvable : hébergement LADSPA désactivé (installez ladspa-sdk)")
+    endif()
+endif()
 
 juce_add_gui_app(MyBand
     PRODUCT_NAME "MyBand"
@@ -14,7 +45,8 @@ juce_add_gui_app(MyBand
     BUNDLE_ID "org.myband.daw"
     VERSION ${PROJECT_VERSION}
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "MyBand a besoin du micro pour enregistrer des pistes audio.")
+    MICROPHONE_PERMISSION_TEXT "MyBand a besoin du micro pour enregistrer des pistes audio."
+    NEEDS_WEB_BROWSER TRUE)  # interfaces modgui des plugins LV2 (WebKitGTK chargé à l'exécution sous Linux)
 
 juce_generate_juce_header(MyBand)
 
@@ -27,17 +59,32 @@ target_include_directories(MyBand PRIVATE Source)
 target_compile_definitions(MyBand PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:MyBand,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:MyBand,JUCE_VERSION>"
-    JUCE_WEB_BROWSER=0
+    JUCE_WEB_BROWSER=1
     JUCE_USE_CURL=0
     JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LV2=1
     JUCE_PLUGINHOST_AU=$<IF:$<PLATFORM_ID:Darwin>,1,0>
-    JUCE_PLUGINHOST_LADSPA=$<IF:$<PLATFORM_ID:Linux>,1,0>
+    JUCE_PLUGINHOST_LADSPA=${MYBAND_LADSPA}
     JUCE_DISPLAY_SPLASH_SCREEN=0)
+
+# Fichiers web des interfaces modgui (moteur modgui.js de mod-ui), embarqués sous forme de zip
+file(GLOB_RECURSE MYBAND_MODGUI_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Resources/modgui/*)
+set(MYBAND_MODGUI_ZIP ${CMAKE_CURRENT_BINARY_DIR}/modgui.zip)
+add_custom_command(OUTPUT ${MYBAND_MODGUI_ZIP}
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${MYBAND_MODGUI_ZIP}
+    COMMAND ${CMAKE_COMMAND} -E tar cf ${MYBAND_MODGUI_ZIP} --format=zip .
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/Resources/modgui
+    DEPENDS ${MYBAND_MODGUI_FILES}
+    COMMENT "Archive des fichiers modgui")
+juce_add_binary_data(MyBandModGuiData
+    HEADER_NAME ModGuiData.h
+    NAMESPACE ModGuiData
+    SOURCES ${MYBAND_MODGUI_ZIP})
 
 target_link_libraries(MyBand
     PRIVATE
+        MyBandModGuiData
         juce::juce_audio_utils
     PUBLIC
         juce::juce_recommended_config_flags

@@ -1,0 +1,2 @@
+# Correctifs de JUCE : fins de ligne CRLF du code JUCE à conserver telles quelles
+patches/*.patch -text

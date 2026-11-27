@@ -1,0 +1,163 @@
+diff --git a/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp b/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
+index 2de7a6d84f..f8953cb931 100644
+--- a/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
++++ b/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
+@@ -862,7 +862,11 @@ public:
+         if (plugin.get() == nullptr || ! plugin.hasExtensionData (uri) || instance.get() == nullptr)
+             return {};
+ 
+-        return OptionalExtension<Extension> { readUnaligned<Extension> (lilv_instance_get_extension_data (instance.get(), uri.getTyped())) };
++        // A plugin may declare an extension in its .ttl without actually providing it
++        if (const auto* data = lilv_instance_get_extension_data (instance.get(), uri.getTyped()))
++            return OptionalExtension<Extension> { readUnaligned<Extension> (data) };
++
++        return {};
+     }
+ 
+     GetExtensionData getExtensionDataCallback() const noexcept
+@@ -1070,6 +1074,12 @@ public:
+         handles.erase (handle);
+     }
+ 
++    bool contains (LV2_Handle handle)
++    {
++        const SpinLock::ScopedLockType lock (mutex);
++        return handles.find (handle) != handles.cend();
++    }
++
+     template <typename Fn>
+     LV2_Worker_Status ifContains (LV2_Handle handle, Fn&& callback)
+     {
+@@ -1139,7 +1149,13 @@ public:
+     }
+ 
+     void registerHandle   (LV2_Handle handle) { registry.insert (handle); }
+-    void deregisterHandle (LV2_Handle handle) { registry.erase  (handle); }
++
++    void deregisterHandle (LV2_Handle handle)
++    {
++        // Waits for any work in progress, so that the instance can't be used once this returns
++        const ScopedLock lock (workInProgress);
++        registry.erase (handle);
++    }
+ 
+ private:
+     static constexpr auto queueSize = 8192;
+@@ -1147,6 +1163,8 @@ private:
+     WorkQueue<WorkSubmitter> incoming { queueSize };
+     WorkQueue<WorkResponder> outgoing { queueSize };
+     std::vector<char> message = std::vector<char> (queueSize);
++    CriticalSection workInProgress;
++    HandleRegistry registry;
+     std::thread thread { [this]
+     {
+         std::vector<char> buffer (queueSize);
+@@ -1156,12 +1174,19 @@ private:
+             const auto submitter = incoming.pop (buffer);
+ 
+             if (! buffer.empty() && submitter.isValid())
+-                submitter.doWork (Realtime::yes, (uint32_t) buffer.size(), buffer.data());
++            {
++                // The instance may have been destroyed after this work was queued
++                const ScopedLock lock (workInProgress);
++
++                if (registry.contains (submitter.handle))
++                    submitter.doWork (Realtime::yes, (uint32_t) buffer.size(), buffer.data());
++            }
+             else
++            {
+                 std::this_thread::sleep_for (std::chrono::milliseconds (1));
++            }
+         }
+     } };
+-    HandleRegistry registry;
+ 
+     JUCE_LEAK_DETECTOR (SharedThreadedWorker)
+ };
+@@ -1288,7 +1313,7 @@ private:
+                                                   LV2_Options_Option* options,
+                                                   LV2_Worker_Schedule* schedule,
+                                                   LV2_Resize_Port_Resize* resize,
+-                                                  [[maybe_unused]] LV2_Log_Log* log)
++                                                  LV2_Log_Log* log)
+     {
+         return { LV2_Feature { LV2_STATE__loadDefaultState,         nullptr },
+                  LV2_Feature { LV2_BUF_SIZE__boundedBlockLength,    nullptr },
+@@ -1297,9 +1322,8 @@ private:
+                  LV2_Feature { LV2_OPTIONS__options,                options },
+                  LV2_Feature { LV2_WORKER__schedule,                schedule },
+                  LV2_Feature { LV2_STATE__threadSafeRestore,        nullptr },
+-                #if JUCE_DEBUG
++                 // Always provided: some plugins (e.g. AIDA-X) leave their logger uninitialised without it
+                  LV2_Feature { LV2_LOG__log,                        log },
+-                #endif
+                  LV2_Feature { LV2_RESIZE_PORT__resize,             resize } };
+     }
+ 
+@@ -2332,7 +2356,8 @@ public:
+ 
+         if (auto* lv2Descriptor = get())
+             if (auto* extension = lv2Descriptor->extension_data)
+-                return OptionalExtension<Extension> (readUnaligned<Extension> (extension (uid)));
++                if (const auto* data = extension (uid)) // may be null despite the .ttl declaration
++                    return OptionalExtension<Extension> (readUnaligned<Extension> (data));
+ 
+         return {};
+     }
+@@ -4414,6 +4439,9 @@ public:
+ 
+         jassert (numSamples == instance->features.getMaxBlockSize());
+ 
++        unconnectedPortBuffers.setSize ((int) (instance->ports.getAudioPorts().size() + instance->ports.getCvPorts().size()),
++                                        jmax (1, numSamples));
++
+         optionalEditor.createView();
+         activate();
+     }
+@@ -4738,6 +4766,23 @@ private:
+ 
+     void connectPorts (AudioBuffer<float>& audio)
+     {
++        // The LV2 spec requires every port to be connected to valid memory before run(), and many
++        // plugins don't check for null pointers. Ports that don't map to a channel (e.g. those of
++        // a disabled bus) and CV ports are therefore connected to silent scratch buffers.
++        const auto numSamples = audio.getNumSamples();
++        const auto numScratch = (int) (instance->ports.getAudioPorts().size() + instance->ports.getCvPorts().size());
++
++        if (unconnectedPortBuffers.getNumChannels() < numScratch || unconnectedPortBuffers.getNumSamples() < numSamples)
++            unconnectedPortBuffers.setSize (numScratch, jmax (1, numSamples), false, false, true);
++
++        int scratchIndex = 0;
++        const auto getScratch = [&]
++        {
++            auto* ptr = unconnectedPortBuffers.getWritePointer (scratchIndex++);
++            FloatVectorOperations::clear (ptr, numSamples);
++            return ptr;
++        };
++
+         // Plugins that cannot process in-place will require the feature "inPlaceBroken".
+         // We don't support that feature, so if we made it to this point we can assume that
+         // in-place processing works.
+@@ -4745,12 +4790,12 @@ private:
+         {
+             const auto channel = ioMap.getChannelForPort (port.header.index);
+             auto* ptr = isPositiveAndBelow (channel, audio.getNumChannels()) ? audio.getWritePointer (channel)
+-                                                                             : nullptr;
++                                                                             : getScratch();
+             instance->instance.connectPort (port.header.index, ptr);
+         }
+ 
+         for (const auto& port : instance->ports.getCvPorts())
+-            instance->instance.connectPort (port.header.index, nullptr);
++            instance->instance.connectPort (port.header.index, getScratch());
+ 
+         for (auto& port : instance->ports.getAtomPorts())
+             instance->instance.connectPort (port.header.index, port.data());
+@@ -5099,6 +5144,7 @@ private:
+ 
+     const lv2_shared::ParsedBuses declaredBusLayout;
+     lv2_shared::PortToAudioBufferMap ioMap { getBusesLayout(), declaredBusLayout };
++    AudioBuffer<float> unconnectedPortBuffers;
+     std::shared_ptr<World> world;
+     Plugin plugin;
+     PluginDescription description;

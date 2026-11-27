@@ -11,7 +11,8 @@ Source/
 │   ├── AudioEngine.*        transport, rendu temps réel et hors-ligne, enregistrement, pré-écoute
 │   ├── AudioClipCache.*     décodage, rééchantillonnage (calage tempo), formes d'onde
 │   ├── BuiltinInstrument.*  instruments synthétisés intégrés (AudioProcessor)
-│   └── PluginHost.*         VST3/AU/LV2 : scan, instanciation, fenêtres d'édition
+│   ├── PluginHost.*         VST3/AU/LV2 : scan, instanciation, fenêtres d'édition
+│   └── ModGui.*             interfaces modgui des plugins LV2 (navigateur intégré + modgui.js)
 ├── Drummer/
 │   ├── DrummerStyles.*      les batteurs (personnalités) et les kits
 │   ├── DrummerGenerator.*   génération déterministe des notes (mesure, groove, fills, humanisation)
@@ -42,6 +43,12 @@ Une région possède `start`, `length`, `offset` (décalage dans son contenu), `
 Chaîne d'une piste : régions audio ou événements MIDI → instrument (pistes MIDI) → effets → volume/pan → bus master, avec envois vers la réverbération et l'écho (croche pointée, ping-pong) → limiteur doux.
 
 L'export hors-ligne retire le callback du périphérique audio, puis appelle le même `renderBlock` sur un thread de travail (plugins en mode `setNonRealtime`). Le rendu temps réel et l'export sont donc identiques, au métronome et à la pré-écoute près.
+
+## Plugins LV2 et modgui
+
+Les dossiers LV2 du dernier scan (et `LV2_PATH`) sont rechargés au démarrage : JUCE ne connaît sinon que ses dossiers par défaut. Les correctifs de `patches/` (appliqués à JUCE par CMake) rendent l'hébergement LV2 plus robuste : ports non connectés reliés à des tampons muets, extensions déclarées mais absentes, worker synchronisé avec la destruction des instances, `log:log` toujours fourni.
+
+Une interface modgui est affichée dans un `WebBrowserComponent`. `ModGui` lit la description du plugin avec son propre monde lilv et la sert au format JSON de mod-ui (`/effect/get`), avec les fichiers du modgui (`/effect/file/…`, `/resources/…`) et les fichiers embarqués de `Resources/modgui`. La page (`myband/bridge.js`) instancie la classe `GUI` de modgui.js et échange des événements avec l'éditeur : les changements de contrôles deviennent des valeurs de paramètres JUCE (identifiant `sym:<symbole>`, ou `des:<uri>` pour les paramètres patch), et l'éditeur renvoie à la page, 30 fois par seconde, les valeurs modifiées ailleurs.
 
 ## Batteur virtuel
 
