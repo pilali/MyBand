@@ -920,9 +920,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputs, 
 
         renderBlock (view, n, offsetInputs, numIn, true);
 
+        // mixage stéréo : sortie mono → canal gauche ; sorties au-delà de la paire choisie → silence
         for (int ch = 0; ch < numOutputs; ++ch)
-            if (outputs[ch] != nullptr)
-                FloatVectorOperations::copy (outputs[ch] + done, view.getReadPointer (jmin (ch, 1)), n);
+        {
+            if (outputs[ch] == nullptr)
+                continue;
+
+            if (ch < 2)
+                FloatVectorOperations::copy (outputs[ch] + done, view.getReadPointer (ch), n);
+            else
+                FloatVectorOperations::clear (outputs[ch] + done, n);
+        }
 
         done += n;
     }
