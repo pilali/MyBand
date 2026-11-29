@@ -5,6 +5,8 @@
 /** Identifiants des nœuds et propriétés du modèle (ValueTree).
 
     PROJECT
+      ├─ SECTIONS
+      │    └─ SECTION          (id, name, bars) : parties du morceau, à la suite depuis la mesure 1
       ├─ TRACKS
       │    └─ TRACK            (id, name, type = "audio" | "midi", volume, pan, …)
       │         ├─ INSTRUMENT  (kind = "builtin" | "plugin", preset | desc + state)
@@ -26,6 +28,8 @@ namespace IDs
     MYBAND_ID (INSTRUMENT)
     MYBAND_ID (EFFECTS)
     MYBAND_ID (PLUGIN)
+    MYBAND_ID (SECTIONS)
+    MYBAND_ID (SECTION)
 
     // Projet
     MYBAND_ID (name)
@@ -62,6 +66,9 @@ namespace IDs
     MYBAND_ID (gain)
     MYBAND_ID (looped)
     MYBAND_ID (contentLength)
+    MYBAND_ID (loopStart)
+    MYBAND_ID (autoLimiter)
+    MYBAND_ID (bars)
 
     // Note
     MYBAND_ID (pitch)
@@ -73,6 +80,7 @@ namespace IDs
     MYBAND_ID (desc)
     MYBAND_ID (state)
     MYBAND_ID (bypass)
+    MYBAND_ID (pluginFiles)
 
     // Batteur virtuel (propriétés d'une région de batteur et de sa piste)
     MYBAND_ID (drummer)

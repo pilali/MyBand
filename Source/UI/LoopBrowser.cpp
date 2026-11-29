@@ -1,4 +1,5 @@
 #include "LoopBrowser.h"
+#include "Platform.h"
 #include "Utf8.h"
 
 using namespace juce;
@@ -237,7 +238,8 @@ void LoopBrowser::showFoldersMenu()
     PopupMenu m;
     auto folders = ctx.loops.getFolders();
 
-    m.addItem (1, "Ajouter un dossier de boucles…"_u);
+    // Android : pas d'accès direct aux dossiers ; la bibliothèque est celle de l'application
+    m.addItem (1, "Ajouter un dossier de boucles…"_u, ! Platform::isMobile);
 
    #if JUCE_MAC
     File appleLoops ("/Library/Audio/Apple Loops");
@@ -245,7 +247,8 @@ void LoopBrowser::showFoldersMenu()
    #endif
 
     m.addItem (3, "Analyser à nouveau"_u);
-    m.addItem (4, "Ouvrir le dossier de boucles MyBand");
+    if (! Platform::isMobile)
+        m.addItem (4, "Ouvrir le dossier de boucles MyBand");
 
     if (! folders.isEmpty())
     {

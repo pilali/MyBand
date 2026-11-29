@@ -37,7 +37,7 @@ private:
     void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override { repaint(); }
 };
 
-/** Règle temporelle : numéros de mesures, zone de cycle, tête de lecture. */
+/** Règle temporelle : parties du morceau, zone de cycle, numéros de mesures, tête de lecture. */
 class TimelineRuler : public juce::Component
 {
 public:
@@ -45,10 +45,14 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
+    static constexpr int sectionStripHeight = 17, cycleTop = 19, cycleHeight = 11;
 
 private:
     ArrangeView& owner;
-    enum class DragMode { seek, cycleMove, cycleStart, cycleEnd, cycleNew } mode = DragMode::seek;
+    enum class DragMode { none, seek, cycleMove, cycleStart, cycleEnd, cycleNew } mode = DragMode::seek;
+    void showSectionMenu (int index);
     double dragStartBeat = 0, origCycleStart = 0, origCycleEnd = 0;
 };
 
@@ -113,7 +117,7 @@ public:
 
     AppContext& ctx;
 
-    static constexpr int rulerHeight = 32, headerWidth = 264, trackHeight = 86;
+    static constexpr int rulerHeight = 50, headerWidth = 264, trackHeight = 86;
 
     // Coordonnées
     float beatToX (double beat) const       { return (float) (beat * ctx.edit.pixelsPerBeat - scrollX); }
@@ -142,6 +146,7 @@ private:
     juce::Component headerHolder;
     juce::OwnedArray<TrackHeader> headers;
     IconButton addTrackButton { "Ajouter une piste", Icons::plus() };
+    IconButton sectionsButton { "Parties du morceau : longueur, ajout, duplication, ordre"_u, Icons::plus() };
     juce::ScrollBar hScroll { false }, vScroll { true };
 
     void rebuildHeaders();

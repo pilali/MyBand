@@ -1,0 +1,362 @@
+diff --git a/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp b/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
+index 2de7a6d84f..c93c876df2 100644
+--- a/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
++++ b/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.cpp
+@@ -862,7 +862,11 @@ public:
+         if (plugin.get() == nullptr || ! plugin.hasExtensionData (uri) || instance.get() == nullptr)
+             return {};
+ 
+-        return OptionalExtension<Extension> { readUnaligned<Extension> (lilv_instance_get_extension_data (instance.get(), uri.getTyped())) };
++        // A plugin may declare an extension in its .ttl without actually providing it
++        if (const auto* data = lilv_instance_get_extension_data (instance.get(), uri.getTyped()))
++            return OptionalExtension<Extension> { readUnaligned<Extension> (data) };
++
++        return {};
+     }
+ 
+     GetExtensionData getExtensionDataCallback() const noexcept
+@@ -1070,6 +1074,12 @@ public:
+         handles.erase (handle);
+     }
+ 
++    bool contains (LV2_Handle handle)
++    {
++        const SpinLock::ScopedLockType lock (mutex);
++        return handles.find (handle) != handles.cend();
++    }
++
+     template <typename Fn>
+     LV2_Worker_Status ifContains (LV2_Handle handle, Fn&& callback)
+     {
+@@ -1139,7 +1149,13 @@ public:
+     }
+ 
+     void registerHandle   (LV2_Handle handle) { registry.insert (handle); }
+-    void deregisterHandle (LV2_Handle handle) { registry.erase  (handle); }
++
++    void deregisterHandle (LV2_Handle handle)
++    {
++        // Waits for any work in progress, so that the instance can't be used once this returns
++        const ScopedLock lock (workInProgress);
++        registry.erase (handle);
++    }
+ 
+ private:
+     static constexpr auto queueSize = 8192;
+@@ -1147,6 +1163,8 @@ private:
+     WorkQueue<WorkSubmitter> incoming { queueSize };
+     WorkQueue<WorkResponder> outgoing { queueSize };
+     std::vector<char> message = std::vector<char> (queueSize);
++    CriticalSection workInProgress;
++    HandleRegistry registry;
+     std::thread thread { [this]
+     {
+         std::vector<char> buffer (queueSize);
+@@ -1156,12 +1174,19 @@ private:
+             const auto submitter = incoming.pop (buffer);
+ 
+             if (! buffer.empty() && submitter.isValid())
+-                submitter.doWork (Realtime::yes, (uint32_t) buffer.size(), buffer.data());
++            {
++                // The instance may have been destroyed after this work was queued
++                const ScopedLock lock (workInProgress);
++
++                if (registry.contains (submitter.handle))
++                    submitter.doWork (Realtime::yes, (uint32_t) buffer.size(), buffer.data());
++            }
+             else
++            {
+                 std::this_thread::sleep_for (std::chrono::milliseconds (1));
++            }
+         }
+     } };
+-    HandleRegistry registry;
+ 
+     JUCE_LEAK_DETECTOR (SharedThreadedWorker)
+ };
+@@ -1288,7 +1313,7 @@ private:
+                                                   LV2_Options_Option* options,
+                                                   LV2_Worker_Schedule* schedule,
+                                                   LV2_Resize_Port_Resize* resize,
+-                                                  [[maybe_unused]] LV2_Log_Log* log)
++                                                  LV2_Log_Log* log)
+     {
+         return { LV2_Feature { LV2_STATE__loadDefaultState,         nullptr },
+                  LV2_Feature { LV2_BUF_SIZE__boundedBlockLength,    nullptr },
+@@ -1297,9 +1322,8 @@ private:
+                  LV2_Feature { LV2_OPTIONS__options,                options },
+                  LV2_Feature { LV2_WORKER__schedule,                schedule },
+                  LV2_Feature { LV2_STATE__threadSafeRestore,        nullptr },
+-                #if JUCE_DEBUG
++                 // Always provided: some plugins (e.g. AIDA-X) leave their logger uninitialised without it
+                  LV2_Feature { LV2_LOG__log,                        log },
+-                #endif
+                  LV2_Feature { LV2_RESIZE_PORT__resize,             resize } };
+     }
+ 
+@@ -2332,7 +2356,8 @@ public:
+ 
+         if (auto* lv2Descriptor = get())
+             if (auto* extension = lv2Descriptor->extension_data)
+-                return OptionalExtension<Extension> (readUnaligned<Extension> (extension (uid)));
++                if (const auto* data = extension (uid)) // may be null despite the .ttl declaration
++                    return OptionalExtension<Extension> (readUnaligned<Extension> (data));
+ 
+         return {};
+     }
+@@ -4402,6 +4427,14 @@ public:
+         MemoryBlock mb;
+         getStateInformation (mb);
+ 
++        // Messages sent to the plugin (e.g. by an external UI) but not delivered yet: keep them
++        std::vector<std::pair<MessageHeader, std::vector<char>>> pendingMessages;
++        instance->uiToProcessor.readAllAndClear ([&] (MessageHeader header, uint32_t size, const void* buffer)
++        {
++            const auto* bytes = static_cast<const char*> (buffer);
++            pendingMessages.emplace_back (header, std::vector<char> (bytes, bytes + size));
++        });
++
+         instance = std::make_unique<InstanceWithSupports> (*world,
+                                                            std::move (instance->symap),
+                                                            plugin,
+@@ -4409,11 +4442,17 @@ public:
+                                                            numSamples,
+                                                            sampleRate);
+ 
++        for (auto& [header, bytes] : pendingMessages)
++            instance->uiToProcessor.pushMessage (header, (uint32_t) bytes.size(), bytes.data());
++
+         // prepareToPlay is *guaranteed* not to be called concurrently with processBlock
+         setStateInformationImpl (mb.getData(), (int) mb.getSize(), ConcurrentWithAudioCallback::no);
+ 
+         jassert (numSamples == instance->features.getMaxBlockSize());
+ 
++        unconnectedPortBuffers.setSize ((int) (instance->ports.getAudioPorts().size() + instance->ports.getCvPorts().size()),
++                                        jmax (1, numSamples));
++
+         optionalEditor.createView();
+         activate();
+     }
+@@ -4572,6 +4611,49 @@ public:
+ 
+     AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
+ 
++    ~LV2AudioPluginInstance() override
++    {
++        detachCurrentExternalUi();
++    }
++
++    //==============================================================================
++    // External UI (see LV2PluginFormat::ExternalUi)
++    bool attachExternalUi (LV2PluginFormat::ExternalUi& ui)
++    {
++        JUCE_ASSERT_MESSAGE_THREAD;
++
++        detachCurrentExternalUi();
++        externalUi = std::make_unique<ExternalUiAdapter> (ui);
++        instance->processorToUi->addUi (*externalUi);
++        viewCreated (externalUi.get());
++        return true;
++    }
++
++    void detachExternalUi (LV2PluginFormat::ExternalUi& ui)
++    {
++        JUCE_ASSERT_MESSAGE_THREAD;
++
++        if (externalUi != nullptr && &externalUi->ui == &ui)
++            detachCurrentExternalUi();
++    }
++
++    void updateExternalUi()
++    {
++        JUCE_ASSERT_MESSAGE_THREAD;
++
++        if (externalUi != nullptr && uiEventListener == externalUi.get())
++            postChangedParametersToUi();
++    }
++
++    bool writeToPort (uint32_t portIndex, uint32_t size, uint32_t protocol, const void* data)
++    {
++        instance->uiToProcessor.pushMessage ({ portIndex, protocol }, size, data);
++        return true;
++    }
++
++    uint32_t mapUri (const char* uri)  { return instance->symap->map (uri); }
++    String unmapUri (uint32_t urid)    { return String::fromUTF8 (instance->symap->unmap (urid)); }
++
+ private:
+     enum class ConcurrentWithAudioCallback { no, yes };
+ 
+@@ -4738,6 +4820,23 @@ private:
+ 
+     void connectPorts (AudioBuffer<float>& audio)
+     {
++        // The LV2 spec requires every port to be connected to valid memory before run(), and many
++        // plugins don't check for null pointers. Ports that don't map to a channel (e.g. those of
++        // a disabled bus) and CV ports are therefore connected to silent scratch buffers.
++        const auto numSamples = audio.getNumSamples();
++        const auto numScratch = (int) (instance->ports.getAudioPorts().size() + instance->ports.getCvPorts().size());
++
++        if (unconnectedPortBuffers.getNumChannels() < numScratch || unconnectedPortBuffers.getNumSamples() < numSamples)
++            unconnectedPortBuffers.setSize (numScratch, jmax (1, numSamples), false, false, true);
++
++        int scratchIndex = 0;
++        const auto getScratch = [&]
++        {
++            auto* ptr = unconnectedPortBuffers.getWritePointer (scratchIndex++);
++            FloatVectorOperations::clear (ptr, numSamples);
++            return ptr;
++        };
++
+         // Plugins that cannot process in-place will require the feature "inPlaceBroken".
+         // We don't support that feature, so if we made it to this point we can assume that
+         // in-place processing works.
+@@ -4745,12 +4844,12 @@ private:
+         {
+             const auto channel = ioMap.getChannelForPort (port.header.index);
+             auto* ptr = isPositiveAndBelow (channel, audio.getNumChannels()) ? audio.getWritePointer (channel)
+-                                                                             : nullptr;
++                                                                             : getScratch();
+             instance->instance.connectPort (port.header.index, ptr);
+         }
+ 
+         for (const auto& port : instance->ports.getCvPorts())
+-            instance->instance.connectPort (port.header.index, nullptr);
++            instance->instance.connectPort (port.header.index, getScratch());
+ 
+         for (auto& port : instance->ports.getAtomPorts())
+             instance->instance.connectPort (port.header.index, port.data());
+@@ -5098,7 +5197,37 @@ private:
+     }
+ 
+     const lv2_shared::ParsedBuses declaredBusLayout;
++    struct ExternalUiAdapter final : public UiEventListener
++    {
++        explicit ExternalUiAdapter (LV2PluginFormat::ExternalUi& u) : ui (u) {}
++
++        void pushMessage (MessageHeader header, uint32_t size, const void* buffer) override
++        {
++            ui.portEvent (header.portIndex, size, header.protocol, buffer);
++        }
++
++        int idle() override { return 0; }
++
++        LV2PluginFormat::ExternalUi& ui;
++    };
++
++    void detachCurrentExternalUi()
++    {
++        if (externalUi == nullptr)
++            return;
++
++        instance->processorToUi->removeUi (*externalUi);
++
++        if (uiEventListener == externalUi.get())
++            uiEventListener = nullptr;
++
++        externalUi = nullptr;
++    }
++
++    std::unique_ptr<ExternalUiAdapter> externalUi;
++
+     lv2_shared::PortToAudioBufferMap ioMap { getBusesLayout(), declaredBusLayout };
++    AudioBuffer<float> unconnectedPortBuffers;
+     std::shared_ptr<World> world;
+     Plugin plugin;
+     PluginDescription description;
+@@ -5641,6 +5770,48 @@ bool LV2PluginFormat::requiresUnblockedMessageThreadDuringCreation (const Plugin
+     return false;
+ }
+ 
++//==============================================================================
++static lv2_host::LV2AudioPluginInstance* asLv2Instance (AudioPluginInstance& p)
++{
++    return dynamic_cast<lv2_host::LV2AudioPluginInstance*> (&p);
++}
++
++bool LV2PluginFormat::attachExternalUi (AudioPluginInstance& p, ExternalUi& ui)
++{
++    auto* lv2 = asLv2Instance (p);
++    return lv2 != nullptr && lv2->attachExternalUi (ui);
++}
++
++void LV2PluginFormat::detachExternalUi (AudioPluginInstance& p, ExternalUi& ui)
++{
++    if (auto* lv2 = asLv2Instance (p))
++        lv2->detachExternalUi (ui);
++}
++
++void LV2PluginFormat::updateExternalUi (AudioPluginInstance& p)
++{
++    if (auto* lv2 = asLv2Instance (p))
++        lv2->updateExternalUi();
++}
++
++bool LV2PluginFormat::writeToPort (AudioPluginInstance& p, uint32_t portIndex, uint32_t size, uint32_t protocol, const void* data)
++{
++    auto* lv2 = asLv2Instance (p);
++    return lv2 != nullptr && lv2->writeToPort (portIndex, size, protocol, data);
++}
++
++uint32_t LV2PluginFormat::mapUri (AudioPluginInstance& p, const char* uri)
++{
++    auto* lv2 = asLv2Instance (p);
++    return lv2 != nullptr ? lv2->mapUri (uri) : 0;
++}
++
++String LV2PluginFormat::unmapUri (AudioPluginInstance& p, uint32_t urid)
++{
++    auto* lv2 = asLv2Instance (p);
++    return lv2 != nullptr ? lv2->unmapUri (urid) : String();
++}
++
+ void LV2PluginFormat::createPluginInstance (const PluginDescription& desc,
+                                             double sampleRate,
+                                             int bufferSize,
+diff --git a/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.h b/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.h
+index 49fff2ad12..d63ee7452e 100644
+--- a/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.h
++++ b/modules/juce_audio_processors/format_types/juce_LV2PluginFormat.h
+@@ -72,6 +72,42 @@ public:
+ 
+     FileSearchPath getDefaultLocationsToSearch() override;
+ 
++    //==============================================================================
++    /** Receives what an LV2 plugin instance sends to its UI, for hosts that draw their own
++        interface for a plugin (e.g. a MOD "modgui").
++    */
++    struct ExternalUi
++    {
++        virtual ~ExternalUi() = default;
++
++        /** Called on the message thread. `protocol` is 0 for the float value of a control port,
++            or the URID of atom:eventTransfer, in which case `data` points to an LV2_Atom.
++        */
++        virtual void portEvent (uint32_t portIndex, uint32_t size, uint32_t protocol, const void* data) = 0;
++    };
++
++    /** Connects an external UI to an LV2 instance (replacing the plugin's own UI connection).
++        Returns false if the instance isn't an LV2 plugin.
++    */
++    static bool attachExternalUi (AudioPluginInstance&, ExternalUi&);
++
++    /** Disconnects an external UI attached with attachExternalUi. */
++    static void detachExternalUi (AudioPluginInstance&, ExternalUi&);
++
++    /** Call regularly from the message thread to send the latest output port values to the UI. */
++    static void updateExternalUi (AudioPluginInstance&);
++
++    /** Sends data to a plugin port, like an LV2 UI's write function (e.g. an atom:eventTransfer
++        patch:Set message to the plugin's control port). Can be called from the message thread.
++    */
++    static bool writeToPort (AudioPluginInstance&, uint32_t portIndex, uint32_t size, uint32_t protocol, const void* data);
++
++    /** Maps a URI to the URID used by this instance. */
++    static uint32_t mapUri (AudioPluginInstance&, const char* uri);
++
++    /** Inverse of mapUri. */
++    static String unmapUri (AudioPluginInstance&, uint32_t urid);
++
+ private:
+     bool requiresUnblockedMessageThreadDuringCreation (const PluginDescription&) const override;
+     void createPluginInstance (const PluginDescription&, double, int, PluginCreationCallback) override;

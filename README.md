@@ -4,13 +4,17 @@
 
 - Pistes **audio** (enregistrement micro/guitare) et pistes **d'instrument MIDI**
 - Hébergement de plugins **VST3**, **Audio Unit** (macOS) et **LV2** (et LADSPA sous Linux), pour les instruments comme pour les effets
+- Interfaces **modgui** (MOD Devices) des plugins LV2 : la pédale s'affiche comme sur MOD, avec ses afficheurs (accordeur, vumètres…), et son footswitch commande le bypass de l'effet. Un bouton permet de revenir à l'interface propre au plugin.
+- **Fichiers des plugins** (modèles AIDA-X ou NAM, IR…) : choisis sous la pédale parmi ceux du projet et des dossiers `user-files` d'une installation MOD (MODEP…), ou avec « Parcourir… ». Le fichier est copié dans `<morceau> - Fichiers`, à côté du morceau, et suit le morceau lors d'un « Enregistrer sous ».
 - 7 **instruments intégrés** utilisables sans aucun plugin : piano, piano électrique, orgue, synthé lead, nappe, basse, batterie
 - **Batteur virtuel** : 7 batteurs aux styles différents (pop rock, funk, hip-hop, électro, jazz, ballade, hard rock) qui jouent automatiquement des régions de batterie, et 6 kits acoustiques ou électroniques. Voir plus bas.
 - **Bibliothèque de boucles** : catégories, recherche, pré-écoute au tempo du morceau, glisser-déposer. Les boucles audio sont calées sur le tempo et les boucles MIDI importées en notes éditables. Les Apple Loops installées peuvent être ajoutées.
 - **Piano roll** classique : crayon, déplacement, redimensionnement, sélection rectangle, quantification, vélocité, transposition
-- **Clavier à l'écran** façon « Touch Instrument » et entrée MIDI matérielle
+- **Clavier à l'écran** façon « Touch Instrument » et entrée MIDI matérielle. Volet ouvert, le clavier de l'ordinateur joue aussi (AZERTY) : Q à M = Do à Mi, Z E T Y U O P = dièses, W / X = octave − / +, Échap ferme le volet
 - Régions **bouclables** (on les étire pour les répéter), coupe, duplication, décalage
+- **Parties du morceau**, comme dans GarageBand iOS : un morceau commence par une partie de 8 mesures. Le bouton **+** au bout de la règle ouvre le panneau des parties : longueur de chacune, ajout, duplication et suppression (avec leur contenu), réorganisation par glisser-déposer. Choisir une partie fait tourner la lecture en boucle sur elle ; « Toutes les parties » joue le morceau entier. La dernière partie s'allonge d'elle-même quand on enregistre ou dépose du contenu au-delà.
 - Cycle, métronome, envois **réverbération** et **écho** par piste, mute/solo, panoramique
+- **Limiteur automatique** sur chaque piste et sur la sortie, comme dans GarageBand iOS : un mixage qui pousse ne sature jamais (désactivable dans les Réglages)
 - Annuler / rétablir illimité
 - **Export du mixage** en WAV, AIFF ou FLAC (24 bits), aussi en ligne de commande
 
@@ -32,8 +36,27 @@ Sous Linux, installez d'abord les dépendances de JUCE :
 ```bash
 sudo apt install libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
   libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev \
-  libxrender-dev libgl1-mesa-dev libcurl4-openssl-dev ladspa-sdk
+  libxrender-dev libgl1-mesa-dev libcurl4-openssl-dev ladspa-sdk \
+  libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
+
+Sous Windows, les interfaces modgui utilisent WebView2 : installez le paquet NuGet `Microsoft.Web.WebView2` (voir la CI) et indiquez son dossier avec `-DJUCE_WEBVIEW2_PACKAGE_LOCATION=…`, sinon MyBand se compile sans modgui.
+
+GTK et WebKitGTK ne servent qu'à la compilation : à l'exécution, ils sont chargés s'ils sont présents (sinon les interfaces modgui sont simplement indisponibles). LADSPA est désactivé si `ladspa.h` est absent.
+
+### Android
+
+Le CMake de JUCE ne sait pas produire d'application Android : `android/generate.py` écrit un projet Projucer (sources de `Source/`, sans hébergement de plugins ni navigateur intégré) et en tire, avec le Projucer de JUCE, un projet Gradle dans `android/Builds/Android`. La CI construit ainsi l'APK (arm64, Android 8 ou plus) ; voir le job `android` de `.github/workflows/build.yml`.
+
+```bash
+cmake -S libs/JUCE -B build-projucer -DJUCE_BUILD_EXTRAS=ON && cmake --build build-projucer --target Projucer
+python3 android/generate.py --projucer <chemin du Projucer>
+cd android/Builds/Android && ./gradlew assembleRelease_Release   # SDK Android, NDK 28.1, Java 17
+```
+
+Sur Android : pas de plugins tiers (instruments et effets intégrés seulement), morceaux, enregistrements et exports dans le dossier de l'application (l'export propose de partager le fichier), import de fichiers audio ou MIDI par le sélecteur de documents, appui long à la place du clic droit, autorisation du micro demandée au premier lancement. Sans clé de signature fournie à la CI (secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), l'APK est signé avec une clé de débogage différente à chaque série : désinstaller la version précédente avant d'installer la nouvelle.
+
+Quelques défauts de JUCE dans l'hébergement LV2 et le navigateur intégré sous Linux sont corrigés par les fichiers de `patches/`, appliqués automatiquement au sous-module par CMake.
 
 L'application se trouve dans `build/MyBand_artefacts/Release/`.
 
@@ -95,7 +118,18 @@ Un morceau est un fichier XML `.myband`. Les fichiers audio sont référencés p
 - Batteur virtuel : les kits intégrés sont synthétisés (pas d'échantillons), donc moins réalistes qu'un kit échantillonné. Pour un son acoustique réaliste, utilisez un plugin de batterie General MIDI (par exemple DrumGizmo en LV2). Les régions de batteur ne suivent pas encore le rythme d'une autre piste (basse…).
 - VST2 non pris en charge (SDK plus distribué par Steinberg)
 - Les plugins sont scannés dans le processus de l'application : un plugin défectueux peut la faire planter pendant le scan (il est alors mis de côté au scan suivant)
+- Plugins LV2 qui exigent une taille de bloc fixe ou une puissance de 2 (`buf-size:fixedBlockLength`, `powerOf2BlockLength`, fréquent chez MOD) : refusés au chargement
+- modgui sous Windows : nécessite le runtime WebView2 (présent sur Windows 10 et 11 à jour)
+
+### Diagnostic
+
+- `MyBand --test-plugins [filtre] [--editors]` charge chaque plugin connu, le fait jouer quelques blocs et sauve son état (et ouvre son éditeur avec `--editors`). La dernière ligne affichée avant un crash désigne le plugin fautif.
+- `MyBand --test-modgui <filtre>` ouvre tour à tour l'interface modgui des plugins dont le nom contient le filtre et affiche les erreurs de la page.
+- `MyBand --modgui-json <uri>` affiche la description du plugin au format de mod-ui.
+- `MyBand --test-plugin-files <dossier> <uri> <fichier>` vérifie le rangement d'un fichier de plugin dans le projet (import, « Enregistrer sous », rechargement), dans un dossier de test.
 
 ## Licence
 
 MyBand est distribué sous **GNU AGPL v3** (voir `LICENSE`), licence imposée par la version open source de [JUCE](https://juce.com). Voir `docs/ARCHITECTURE.md` pour l'organisation du code.
+
+Le moteur d'affichage des modgui (`Resources/modgui`, hors `myband/`) provient de [mod-ui](https://github.com/mod-audio/mod-ui) (MOD Audio, AGPL v3), avec jQuery, mustache.js et sprintf.js sous leurs licences respectives.

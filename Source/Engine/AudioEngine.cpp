@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "Platform.h"
 #include "Utf8.h"
 #include "BuiltinInstrument.h"
 
@@ -252,7 +253,7 @@ File AudioEngine::getRecordingsFolder() const
     if (projectFile != File())
         return projectFile.getSiblingFile (projectFile.getFileNameWithoutExtension() + " - Audio");
 
-    return File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand").getChildFile ("Enregistrements");
+    return Platform::getUserFolder().getChildFile ("Enregistrements");
 }
 
 float AudioEngine::getTrackLevel (int trackId) const
@@ -494,6 +495,7 @@ void AudioEngine::valueTreePropertyChanged (ValueTree& tree, const Identifier& p
     {
         if (prop == IDs::masterVolume) { masterVolume = (float) (double) tree[prop]; return; }
         if (prop == IDs::metronome)    { metronomeOn = (bool) tree[prop]; return; }
+        if (prop == IDs::autoLimiter)  { autoLimiter = (bool) tree[prop]; return; }
         if (prop == IDs::name || prop == IDs::key) return;
     }
 
@@ -515,6 +517,7 @@ void AudioEngine::handleAsyncUpdate()
 {
     masterVolume = (float) (double) project.state.getProperty (IDs::masterVolume, 0.8);
     metronomeOn = (bool) project.state.getProperty (IDs::metronome, false);
+    autoLimiter = (bool) project.state.getProperty (IDs::autoLimiter, true);
 
     syncPlayers (compileSnapshot (getSampleRate()));
 }
@@ -570,6 +573,17 @@ std::unique_ptr<AudioEngine::Snapshot> AudioEngine::compileSnapshot (double sr)
                 r.end = (int64) ((start + length) * spb);
                 r.offset = (int64) (offset * spb);
                 r.looped = looped;
+
+                if (looped)
+                {
+                    // seule la portion du fichier couverte par la région au moment du bouclage est répétée
+                    const int64 bufLen = r.buffer->getNumSamples();
+                    r.loopStart = jlimit<int64> (0, bufLen - 1, (int64) ((double) region[IDs::loopStart] * spb));
+                    r.loopLength = (int64) ((double) region.getProperty (IDs::contentLength, length) * spb);
+                    if (r.loopLength <= 0 || r.loopStart + r.loopLength > bufLen)
+                        r.loopLength = bufLen - r.loopStart;
+                }
+
                 r.gain = (float) (double) region.getProperty (IDs::gain, 1.0);
                 ct.audio.push_back (std::move (r));
             }
@@ -987,13 +1001,22 @@ void AudioEngine::addAudioRegions (TrackPlayer& tp, int64 pos, int numSamples)
         while (t < to)
         {
             int64 srcPos = t - r.start + r.offset;
+            int64 srcEnd = srcLen;
 
             if (r.looped)
-                srcPos %= srcLen;
+            {
+                auto phase = (srcPos - r.loopStart) % r.loopLength;
+                if (phase < 0)
+                    phase += r.loopLength;
+                srcPos = r.loopStart + phase;
+                srcEnd = r.loopStart + r.loopLength;
+            }
             else if (srcPos >= srcLen)
+            {
                 break;
+            }
 
-            const int count = (int) jmin (to - t, srcLen - srcPos);
+            const int count = (int) jmin (to - t, srcEnd - srcPos);
 
             for (int ch = 0; ch < 2; ++ch)
                 tp.buffer.addFrom (ch, (int) (t - pos), src, jmin (ch, src.getNumChannels() - 1), (int) srcPos, count, r.gain);
@@ -1062,6 +1085,8 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
     reverbBus.clear (0, numSamples);
     echoBus.clear (0, numSamples);
 
+    const bool limiterOn = autoLimiter.load();
+
     for (auto& pp : players)
     {
         auto& tp = *pp;
@@ -1118,6 +1143,16 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
             }
         }
 
+        // limiteur automatique : une piste trop forte (prise, plugin) ne sature pas le mixage
+        if (limiterOn)
+        {
+            tp.limiter.prepare (getSampleRate());
+            if (! tp.limiterActive)
+                tp.limiter.reset();
+            tp.limiter.process (view.getWritePointer (0), view.getWritePointer (1), numSamples);
+        }
+        tp.limiterActive = limiterOn;
+
         const bool audible = ! tp.mute.load() && (! anySolo || tp.solo.load());
 
         // pan à puissance constante
@@ -1160,14 +1195,15 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
     const float mv = masterVolume.load();
     out.applyGain (outOffset, numSamples, mv);
 
-    // limiteur doux pour éviter l'écrêtage numérique
-    for (int ch = 0; ch < 2; ++ch)
+    // limiteur automatique de la sortie : pas de saturation numérique, même quand tout pousse
+    if (limiterOn)
     {
-        auto* d = out.getWritePointer (ch, outOffset);
-        for (int i = 0; i < numSamples; ++i)
-            if (std::abs (d[i]) > 0.9f)
-                d[i] = (d[i] > 0 ? 1.0f : -1.0f) * (0.9f + 0.1f * std::tanh ((std::abs (d[i]) - 0.9f) * 10.0f));
+        masterLimiter.prepare (getSampleRate());
+        if (! masterLimiterActive)
+            masterLimiter.reset();
+        masterLimiter.process (out.getWritePointer (0, outOffset), out.getWritePointer (1, outOffset), numSamples);
     }
+    masterLimiterActive = limiterOn;
 
     masterLevel = jmax (out.getMagnitude (outOffset, numSamples), masterLevel.load() * 0.9f);
 }
@@ -1274,6 +1310,11 @@ void AudioEngine::beginOfflineRender()
         handleUpdateNowIfNeeded();
     }
 
+    // l'export repart d'un état propre, sans résidu de la lecture précédente
+    masterLimiterActive = false;
+    for (auto& p : players)
+        p->limiterActive = false;
+
     offline = true;
 }
 
@@ -1297,7 +1338,8 @@ void AudioEngine::endOfflineRender()
 bool AudioEngine::renderToFile (const File& file, int bitDepth,
                                 const std::function<bool (double)>& progressCallback, String& error)
 {
-    const double endBeat = project.getEndBeat();
+    // le morceau entier, parties comprises (une fin silencieuse de partie fait partie du morceau)
+    const double endBeat = project.getEndBeat() > 0.0 ? project.getSongEndBeat() : 0.0;
 
     if (endBeat <= 0.0)
     {

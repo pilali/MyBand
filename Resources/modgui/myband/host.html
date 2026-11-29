@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" type="text/css" href="/css/fonts.css">
+<link rel="stylesheet" type="text/css" href="/css/pedals.css">
+<style>
+    html, body {
+        margin: 0;
+        padding: 0;
+        background: #2c2c2e;
+        overflow: hidden;
+        font-family: "Ek Mukta", sans-serif;
+        -webkit-user-select: none;
+        user-select: none;
+    }
+    #pedalboard-dashboard {
+        position: absolute;
+        left: 0;
+        top: 0;
+        padding: 16px;
+    }
+    #pedalboard-dashboard > .mod-pedal {
+        position: relative;
+        display: inline-block;
+    }
+    /* Une pédale seule dans une fenêtre : pas de câbles ni d'actions de pedalboard */
+    .mod-pedal .mod-pedal-input,
+    .mod-pedal .mod-pedal-output,
+    .mod-pedal-input-wrapper,
+    .mod-pedal-output-wrapper,
+    .mod-pedal .mod-actions {
+        display: none !important;
+    }
+    #myband-files {
+        margin-top: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        color: #e5e5ea;
+        font-size: 14px;
+    }
+    .myband-file {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .myband-file-label {
+        min-width: 90px;
+        color: #aeaeb2;
+    }
+    .myband-file select {
+        flex: 1;
+        min-width: 220px;
+        max-width: 520px;
+        background: #3a3a3c;
+        color: #f2f2f7;
+        border: 1px solid #48484a;
+        border-radius: 6px;
+        padding: 4px 6px;
+    }
+    .myband-file button {
+        background: #48484a;
+        color: #f2f2f7;
+        border: none;
+        border-radius: 6px;
+        padding: 5px 12px;
+        cursor: pointer;
+    }
+    .myband-file button:hover {
+        background: #5a5a5e;
+    }
+    #myband-error {
+        color: #ddd;
+        font-size: 14px;
+        padding: 20px;
+        white-space: pre-wrap;
+    }
+</style>
+<script src="/js/lib/jquery-1.9.1.min.js"></script>
+<script src="/js/lib/jquery.mousewheel.min.js"></script>
+<script src="/js/lib/mustache.js"></script>
+<script src="/js/lib/sprintf-0.6.js"></script>
+<script src="/js/modgui.js"></script>
+<script src="/myband/bridge.js"></script>
+</head>
+<body>
+<div id="pedalboard-dashboard"></div>
+</body>
+</html>

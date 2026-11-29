@@ -1,11 +1,14 @@
 #include "Project.h"
+#include "Platform.h"
 #include "Utf8.h"
+#include "SongSections.h"
 
 using namespace juce;
 
 Project::Project()
 {
     state = createEmptyProjectTree();
+    SongSections::ensureSections (*this);
 }
 
 ValueTree Project::createEmptyProjectTree()
@@ -23,6 +26,7 @@ ValueTree Project::createEmptyProjectTree()
     p.setProperty (IDs::masterVolume, 0.8, nullptr);
     p.setProperty (IDs::metronome, false, nullptr);
     p.setProperty (IDs::nextId, 1, nullptr);
+    p.appendChild (ValueTree (IDs::SECTIONS), nullptr);
     p.appendChild (ValueTree (IDs::TRACKS), nullptr);
     return p;
 }
@@ -33,6 +37,7 @@ void Project::resetToNew()
     state.copyPropertiesAndChildrenFrom (fresh, nullptr);
     currentFile = File();
 
+    SongSections::ensureSections (*this);
     addTrack (TrackTypes::midi, "Piano", "Piano");
     undo.clearUndoHistory();
 }
@@ -45,10 +50,58 @@ String Project::getName() const
     return state[IDs::name].toString();
 }
 
+File Project::pluginFilesFolderFor (const File& songFile)
+{
+    if (songFile != File())
+        return songFile.getSiblingFile (songFile.getFileNameWithoutExtension() + " - Fichiers");
+
+    return Platform::getUserFolder().getChildFile ("Fichiers de plugins");
+}
+
+void Project::copyPluginFiles (const File& from, const File& to) const
+{
+    // Les chemins relatifs des nœuds de plugins (propriété pluginFiles) désignent des fichiers
+    // du dossier du projet : quand le projet change de place, ils doivent le suivre.
+    std::function<void (const ValueTree&)> visit = [&] (const ValueTree& node)
+    {
+        const auto files = JSON::parse (node[IDs::pluginFiles].toString());
+
+        if (auto* obj = files.getDynamicObject())
+        {
+            for (auto& p : obj->getProperties())
+            {
+                const auto path = p.value.toString();
+                if (path.isEmpty() || File::isAbsolutePath (path))
+                    continue;
+
+                const auto src = from.getChildFile (path);
+                const auto dst = to.getChildFile (path);
+
+                if (src.existsAsFile() && ! dst.existsAsFile())
+                {
+                    dst.getParentDirectory().createDirectory();
+                    src.copyFileTo (dst);
+                }
+            }
+        }
+
+        for (const auto& child : node)
+            visit (child);
+    };
+
+    visit (state);
+}
+
 bool Project::saveTo (const File& file)
 {
     if (onBeforeSave)
         onBeforeSave();
+
+    const auto oldFolder = getPluginFilesFolder();
+    const auto newFolder = pluginFilesFolderFor (file);
+
+    if (oldFolder != newFolder)
+        copyPluginFiles (oldFolder, newFolder);
 
     state.setProperty (IDs::name, file.getFileNameWithoutExtension(), nullptr);
 
@@ -86,6 +139,7 @@ bool Project::loadFrom (const File& file, String& error)
         loaded.appendChild (ValueTree (IDs::TRACKS), nullptr);
 
     state.copyPropertiesAndChildrenFrom (loaded, nullptr);
+    SongSections::ensureSections (*this);   // morceaux antérieurs aux parties : une partie couvre le contenu
     currentFile = file;
     undo.clearUndoHistory();
     return true;
@@ -106,6 +160,11 @@ double Project::getEndBeat() const
                 end = jmax (end, (double) region[IDs::start] + (double) region[IDs::length]);
 
     return end;
+}
+
+double Project::getSongEndBeat() const
+{
+    return jmax (getEndBeat(), SongSections::getSongEndBeat (*this));
 }
 
 ValueTree Project::findTrack (int trackId) const
@@ -266,6 +325,48 @@ void Project::splitRegion (ValueTree region, double atBeat)
 
     region.setProperty (IDs::length, atBeat - start, &undo);
     track.appendChild (right, &undo);
+}
+
+void Project::setRegionLooped (ValueTree region, bool shouldLoop)
+{
+    if (shouldLoop == (bool) region[IDs::looped])
+        return;
+
+    if (shouldLoop)
+    {
+        const double length = region[IDs::length];
+        const double offset = region[IDs::offset];
+
+        if (region.hasProperty (IDs::file))
+        {
+            region.setProperty (IDs::loopStart, offset, &undo);
+        }
+        else
+        {
+            for (int i = region.getNumChildren(); --i >= 0;)
+            {
+                auto n = region.getChild (i);
+                const double ns = (double) n[IDs::start] - offset;
+
+                if (ns < 0.0 || ns >= length)
+                {
+                    region.removeChild (i, &undo);
+                    continue;
+                }
+
+                n.setProperty (IDs::start, ns, &undo);
+                if (ns + (double) n[IDs::length] > length)
+                    n.setProperty (IDs::length, length - ns, &undo);
+            }
+
+            region.setProperty (IDs::offset, 0.0, &undo);
+            region.removeProperty (IDs::loopStart, &undo);
+        }
+
+        region.setProperty (IDs::contentLength, length, &undo);
+    }
+
+    region.setProperty (IDs::looped, shouldLoop, &undo);
 }
 
 ValueTree Project::duplicateRegion (ValueTree region)

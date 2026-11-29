@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Platform.h"
 #include "Utf8.h"
 
 using namespace juce;
@@ -11,6 +12,8 @@ namespace
     class ExportJob : public ThreadWithProgressWindow
     {
     public:
+        static inline ScopedMessageBox shareBox;   // garde ouverte la feuille de partage (mobile)
+
         ExportJob (AudioEngine& e, const File& f, int bits)
             : ThreadWithProgressWindow ("Export du mixage…"_u, true, true), engine (e), file (f), bitDepth (bits)
         {
@@ -30,7 +33,22 @@ namespace
         {
             engine.endOfflineRender();
 
-            if (ok)
+            if (ok && Platform::isMobile)
+            {
+                // le fichier est dans le dossier privé de l'application : on propose de l'envoyer ailleurs
+                AlertWindow::showAsync (MessageBoxOptions()
+                                            .withIconType (MessageBoxIconType::InfoIcon)
+                                            .withTitle ("Export terminé"_u)
+                                            .withMessage ("Le mixage « "_u + file.getFileName() + " » est prêt."_u)
+                                            .withButton ("Partager…"_u)
+                                            .withButton ("OK"),
+                                        [f = file] (int r)
+                                        {
+                                            if (r == 1)
+                                                shareBox = ContentSharer::shareFilesScoped ({ URL (f) }, [] (bool, const String&) {});
+                                        });
+            }
+            else if (ok)
             {
                 AlertWindow::showAsync (MessageBoxOptions()
                                             .withIconType (MessageBoxIconType::InfoIcon)
@@ -108,7 +126,7 @@ MainComponent::MainComponent (AppContext& c)
         ctx.edit.selectTrack (first[IDs::id]);
 
     setWantsKeyboardFocus (true);
-    setBottom (Bottom::keyboard);
+    setBottom (Bottom::none);   // volet inférieur fermé à l'ouverture
     setSize (1280, 820);
     startTimerHz (20);
 }
@@ -204,6 +222,16 @@ bool MainComponent::keyPressed (const KeyPress& key)
     const auto c = CharacterFunctions::toLowerCase (key.getTextCharacter());
     const int code = key.getKeyCode();
 
+    // volet clavier ouvert : les touches de lettres jouent des notes (et ne déclenchent plus les raccourcis)
+    if (bottom == Bottom::keyboard && keyboardPanel.handleKeyPress (key))
+        return true;
+
+    if (bottom == Bottom::keyboard && key == KeyPress::escapeKey)
+    {
+        setBottom (Bottom::none);
+        return true;
+    }
+
     if (cmd)
     {
         if (code == 'Z' || c == 'z') { if (mods.isShiftDown()) p.undo.redo(); else p.undo.undo(); return true; }
@@ -257,6 +285,13 @@ bool MainComponent::keyPressed (const KeyPress& key)
         default: break;
     }
 
+    return false;
+}
+
+bool MainComponent::keyStateChanged (bool isKeyDown)
+{
+    if (! isKeyDown)
+        keyboardPanel.handleKeyStateChanged();
     return false;
 }
 
@@ -331,9 +366,12 @@ void MainComponent::showSettingsMenu()
 {
     PopupMenu m;
     m.addItem (1, "Réglages audio et MIDI…"_u);
-    m.addItem (2, "Gestionnaire de plugins (VST3 / AU / LV2)…"_u);
+    if (! Platform::isMobile)   // pas de plugins tiers sur Android
+        m.addItem (2, "Gestionnaire de plugins (VST3 / AU / LV2)…"_u);
     m.addSeparator();
     m.addItem (3, "Aimanter à la grille"_u, true, ctx.edit.snap);
+    m.addItem (5, "Limiteur automatique (pistes et sortie)", true,
+               (bool) ctx.project.state.getProperty (IDs::autoLimiter, true));
     m.addSeparator();
     m.addItem (4, "À propos de MyBand"_u);
 
@@ -342,13 +380,17 @@ void MainComponent::showSettingsMenu()
         if (r == 1) showAudioSettings();
         else if (r == 2) ctx.plugins.showPluginManager();
         else if (r == 3) ctx.edit.snap = ! ctx.edit.snap;
+        else if (r == 5)
+            ctx.project.state.setProperty (IDs::autoLimiter,
+                                           ! (bool) ctx.project.state.getProperty (IDs::autoLimiter, true), nullptr);
         else if (r == 4)
-            AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "MyBand " JUCE_APPLICATION_VERSION_STRING,
+            AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "MyBand " + String (JUCE_APPLICATION_VERSION_STRING),
                 "Station audionumérique libre et multiplateforme.\n\n"_u
                 "Formats de plugins pris en charge : " + ctx.plugins.getFormatsDescription() + "\n\n"
                 "Raccourcis : Espace = lecture/stop, R = enregistrer, Entrée = début,\n"_u
                 "C = cycle, K = métronome, L = boucles, E = éditeur, B = réglages de piste,\n"_u
-                "P = clavier, Suppr = supprimer la région, Cmd+D = dupliquer,\n"_u
+                "P = clavier (Échap pour le fermer), Suppr = supprimer la région, Cmd+D = dupliquer,\n"_u
+                "Clavier ouvert : Q à M = Do à Mi, Z E T Y U O P = dièses, W / X = octave,\n"_u
                 "Cmd+T = couper à la tête de lecture, Cmd+Z / Cmd+Maj+Z = annuler / rétablir.\n\n"_u
                 "Licence : AGPLv3. Construit avec JUCE.");
     });
@@ -420,10 +462,41 @@ void MainComponent::newSong()
     updateTitle();
 }
 
+File MainComponent::getSongsFolder()
+{
+    return Platform::isMobile ? Platform::getUserFolder().getChildFile ("Morceaux") : Platform::getUserFolder();
+}
+
 void MainComponent::openSong()
 {
+    if (Platform::isMobile)
+    {
+        // pas de système de fichiers accessible : liste des morceaux du dossier de l'application
+        auto songs = getSongsFolder().findChildFiles (File::findFiles, false, "*" + songExtension);
+        std::sort (songs.begin(), songs.end(), [] (const File& a, const File& b)
+                   { return a.getLastModificationTime() > b.getLastModificationTime(); });
+
+        if (songs.isEmpty())
+        {
+            AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "Ouvrir", "Aucun morceau enregistré pour l'instant."_u);
+            return;
+        }
+
+        PopupMenu m;
+        m.addSectionHeader ("Morceaux");
+        for (int i = 0; i < songs.size(); ++i)
+            m.addItem (i + 1, songs[i].getFileNameWithoutExtension());
+
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (&controlBar.getSongButton()), [this, songs] (int r)
+        {
+            if (r > 0 && r <= songs.size())
+                openSongFile (songs[r - 1]);
+        });
+        return;
+    }
+
     chooser = std::make_unique<FileChooser> ("Ouvrir un morceau",
-                                             File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand"),
+                                             getSongsFolder(),
                                              "*" + songExtension);
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
     {
@@ -482,8 +555,33 @@ void MainComponent::saveSong (std::function<void (bool)> onDone)
 
 void MainComponent::saveSongAs (std::function<void (bool)> onDone)
 {
-    auto folder = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("MyBand");
+    auto folder = getSongsFolder();
     folder.createDirectory();
+
+    if (Platform::isMobile)
+    {
+        // un simple nom : le morceau va dans le dossier de l'application
+        auto* w = new AlertWindow ("Enregistrer le morceau", "Nom du morceau :", MessageBoxIconType::NoIcon);
+        w->addTextEditor ("name", ctx.project.getName());
+        w->addButton ("Enregistrer", 1, KeyPress (KeyPress::returnKey));
+        w->addButton ("Annuler", 0, KeyPress (KeyPress::escapeKey));
+        w->enterModalState (true, ModalCallbackFunction::create ([this, w, folder, onDone] (int result)
+        {
+            const auto name = File::createLegalFileName (w->getTextEditorContents ("name").trim());
+            const bool ok = result == 1 && name.isNotEmpty() && ctx.project.saveTo (folder.getChildFile (name + songExtension));
+
+            if (ok)
+            {
+                addRecentFile (ctx.project.getFile());
+                dirty = false;
+                updateTitle();
+            }
+
+            if (onDone)
+                onDone (ok);
+        }), true);
+        return;
+    }
 
     chooser = std::make_unique<FileChooser> ("Enregistrer le morceau",
                                              folder.getChildFile (ctx.project.getName() + songExtension),
@@ -516,11 +614,32 @@ void MainComponent::saveSongAs (std::function<void (bool)> onDone)
 void MainComponent::importFile()
 {
     chooser = std::make_unique<FileChooser> ("Importer un fichier audio ou MIDI",
-                                             File::getSpecialLocation (File::userMusicDirectory),
+                                             Platform::isMobile ? File() : File::getSpecialLocation (File::userMusicDirectory),
                                              "*.wav;*.aif;*.aiff;*.caf;*.flac;*.mp3;*.ogg;*.mid;*.midi");
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& fc)
     {
         auto f = fc.getResult();
+
+       #if JUCE_ANDROID
+        // le sélecteur rend un document (content://) : on le copie dans le dossier de l'application
+        if (! f.existsAsFile() && ! fc.getURLResult().isEmpty())
+        {
+            const auto doc = AndroidDocument::fromDocument (fc.getURLResult());
+            auto name = File::createLegalFileName (doc.getInfo().getName());
+            auto in = doc.createInputStream();
+
+            if (in != nullptr && name.isNotEmpty())
+            {
+                auto folder = Platform::getUserFolder().getChildFile ("Importés"_u);
+                folder.createDirectory();
+                f = folder.getNonexistentChildFile (File (name).getFileNameWithoutExtension(), File (name).getFileExtension(), false);
+                FileOutputStream out (f);
+                if (! out.openedOk() || out.writeFromInputStream (*in, -1) < 0)
+                    f = File();
+            }
+        }
+       #endif
+
         if (! f.existsAsFile())
             return;
 
@@ -538,6 +657,17 @@ void MainComponent::exportMix()
     if (ctx.project.getEndBeat() <= 0)
     {
         AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "Export", "Le morceau est vide : rien à exporter."_u);
+        return;
+    }
+
+    if (Platform::isMobile)
+    {
+        // rendu dans le dossier de l'application, puis partage (voir ExportJob)
+        auto folder = Platform::getUserFolder().getChildFile ("Exports");
+        folder.createDirectory();
+        const auto f = folder.getChildFile (File::createLegalFileName (ctx.project.getName()) + ".wav");
+        ctx.engine.beginOfflineRender();
+        (new ExportJob (ctx.engine, f, 24))->launchThread();
         return;
     }
 

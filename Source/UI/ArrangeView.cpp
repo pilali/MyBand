@@ -2,6 +2,9 @@
 #include "Utf8.h"
 #include "Engine/BuiltinInstrument.h"
 #include "Drummer/DrummerManager.h"
+#include "Model/SongSections.h"
+#include "SectionsPanel.h"
+#include "Platform.h"
 
 using namespace juce;
 
@@ -198,8 +201,14 @@ void TrackHeader::mouseDown (const MouseEvent& e)
     ctx.edit.selectTrack (track[IDs::id]);
 
     if (e.mods.isPopupMenu())
+    {
         showMenu();
-    else if (iconArea.contains (e.getPosition()) && ctx.showTrackInspector)
+        return;
+    }
+
+    Platform::armLongPress (*this, e, [this] { showMenu(); });   // écrans tactiles : appui long = clic droit
+
+    if (iconArea.contains (e.getPosition()) && ctx.showTrackInspector)
         ctx.showTrackInspector();
 }
 
@@ -321,11 +330,45 @@ void TimelineRuler::paint (Graphics& g)
             }
     }
 
+    // parties du morceau
+    {
+        auto& p = ctx.project;
+        const int selected = SongSections::getSelectedIndex (p);
+        g.setFont (Theme::font (11.0f, true));
+
+        for (int i = 0; i < SongSections::getNumSections (p); ++i)
+        {
+            const float x1 = owner.beatToX (SongSections::getStartBeat (p, i));
+            const float x2 = owner.beatToX (SongSections::getEndBeat (p, i));
+            if (x2 < 0 || x1 > (float) getWidth())
+                continue;
+
+            auto band = Rectangle<float> (x1 + 1.0f, 2.0f, x2 - x1 - 2.0f, (float) sectionStripHeight - 3.0f);
+            const auto colour = SongSections::sectionColour (i);
+            g.setColour (colour.withAlpha (i == selected ? 0.75f : 0.32f));
+            g.fillRoundedRectangle (band, 3.0f);
+
+            g.setColour (i == selected ? Colours::black : Theme::text);
+            auto label = band.reduced (5.0f, 0.0f);
+            if (label.getX() < 4.0f)   // le nom reste visible quand la partie commence hors de l'écran
+                label.setLeft (jmin (4.0f, label.getRight()));
+            g.drawText (SongSections::getSection (p, i)[IDs::name].toString(), label, Justification::centredLeft, true);
+        }
+
+        // au-delà de la fin du morceau
+        const float endX = owner.beatToX (SongSections::getSongEndBeat (p));
+        if (endX < (float) getWidth())
+        {
+            g.setColour (Colours::black.withAlpha (0.25f));
+            g.fillRect (jmax (0.0f, endX), 0.0f, (float) getWidth() - jmax (0.0f, endX), (float) getHeight() - 1.0f);
+        }
+    }
+
     // zone de cycle
     const bool cycleOn = ctx.project.state[IDs::cycleEnabled];
     const double cs = ctx.project.state[IDs::cycleStart];
     const double ce = ctx.project.state[IDs::cycleEnd];
-    auto cycleRect = Rectangle<float> (owner.beatToX (cs), 2.0f, (float) ((ce - cs) * ppb), 11.0f);
+    auto cycleRect = Rectangle<float> (owner.beatToX (cs), (float) cycleTop, (float) ((ce - cs) * ppb), (float) cycleHeight);
     g.setColour (cycleOn ? Theme::cycle : Theme::cycle.withAlpha (0.18f));
     g.fillRoundedRectangle (cycleRect, 3.0f);
 
@@ -352,7 +395,39 @@ void TimelineRuler::mouseDown (const MouseEvent& e)
     origCycleStart = cs;
     origCycleEnd = ce;
 
-    if (e.y < 15)
+    // bande des parties : un clic choisit la partie, clic droit pour son menu
+    if (e.y < sectionStripHeight)
+    {
+        mode = DragMode::none;
+        const int index = beat < SongSections::getSongEndBeat (ctx.project) ? SongSections::indexAtBeat (ctx.project, beat) : -1;
+
+        if (index >= 0)
+            Platform::armLongPress (*this, e, [this, index] { showSectionMenu (index); });
+
+        if (e.mods.isPopupMenu())
+        {
+            if (index >= 0)
+                showSectionMenu (index);
+            return;
+        }
+
+        ctx.project.undo.beginNewTransaction ("Choisir la partie");
+        const bool alreadySelected = index >= 0 && SongSections::getSelectedIndex (ctx.project) == index;
+        SongSections::select (ctx.project, alreadySelected ? -1 : index);
+
+        if (index >= 0 && ! alreadySelected)
+        {
+            const double start = SongSections::getStartBeat (ctx.project, index);
+            const double pos = ctx.engine.getPositionBeats();
+            if (pos < start || pos >= SongSections::getEndBeat (ctx.project, index))
+                ctx.engine.setPositionBeats (start);
+        }
+
+        owner.repaintLanes();
+        return;
+    }
+
+    if (e.y < cycleTop + cycleHeight + 2)
     {
         ctx.project.undo.beginNewTransaction ("Cycle");
         if (std::abs (e.x - xs) < 6)        mode = DragMode::cycleStart;
@@ -381,6 +456,8 @@ void TimelineRuler::mouseDrag (const MouseEvent& e)
 
     switch (mode)
     {
+        case DragMode::none:
+            return;
         case DragMode::seek:
             ctx.engine.setPositionBeats (ctx.snapBeat (beat, owner.gridSize()));
             break;
@@ -408,6 +485,45 @@ void TimelineRuler::mouseDrag (const MouseEvent& e)
     }
 
     owner.repaintLanes();
+}
+
+void TimelineRuler::mouseDoubleClick (const MouseEvent& e)
+{
+    if (e.y < sectionStripHeight)
+        SectionsPanel::showFor (owner.ctx, owner.sectionsButton);
+}
+
+void TimelineRuler::showSectionMenu (int index)
+{
+    auto& p = owner.ctx.project;
+    PopupMenu m;
+    m.addSectionHeader (SongSections::getSection (p, index)[IDs::name].toString());
+    m.addItem (1, "Renommer…"_u);
+    m.addItem (2, "Dupliquer");
+    m.addItem (3, "Supprimer", SongSections::getNumSections (p) > 1);
+    m.addSeparator();
+    m.addItem (4, "Parties du morceau…"_u);
+
+    m.showMenuAsync (PopupMenu::Options(), [this, index] (int r)
+    {
+        auto& proj = owner.ctx.project;
+
+        if (r == 1)
+        {
+            auto* w = new AlertWindow ("Renommer la partie", {}, MessageBoxIconType::NoIcon);
+            w->addTextEditor ("name", SongSections::getSection (proj, index)[IDs::name].toString());
+            w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
+            w->addButton ("Annuler", 0, KeyPress (KeyPress::escapeKey));
+            w->enterModalState (true, ModalCallbackFunction::create ([w, &proj, index] (int result)
+            {
+                if (result == 1)
+                    SongSections::renameSection (proj, index, w->getTextEditorContents ("name"));
+            }), true);
+        }
+        else if (r == 2) SongSections::duplicateSection (proj, index);
+        else if (r == 3) SongSections::deleteSection (proj, index);
+        else if (r == 4) SectionsPanel::showFor (owner.ctx, owner.sectionsButton);
+    });
 }
 
 //==============================================================================
@@ -509,6 +625,23 @@ void TrackLanes::paint (Graphics& g)
         g.fillRect (x1, 0.0f, x2 - x1, (float) getHeight());
     }
 
+    // limites des parties, et au-delà de la fin du morceau
+    {
+        auto& p = ctx.project;
+        g.setColour (Theme::text.withAlpha (0.16f));
+        for (int i = 1; i < SongSections::getNumSections (p); ++i)
+            g.fillRect (owner.beatToX (SongSections::getStartBeat (p, i)) - 0.5f, 0.0f, 2.0f, (float) gridBottom);
+
+        const float endX = owner.beatToX (SongSections::getSongEndBeat (p));
+        if (endX < (float) getWidth())
+        {
+            g.setColour (Colours::black.withAlpha (0.28f));
+            g.fillRect (jmax (0.0f, endX), 0.0f, (float) getWidth() - jmax (0.0f, endX), (float) getHeight());
+            g.setColour (Theme::text.withAlpha (0.3f));
+            g.fillRect (endX - 0.5f, 0.0f, 2.0f, (float) gridBottom);
+        }
+    }
+
     // régions
     for (int i = 0; i < n; ++i)
     {
@@ -585,11 +718,12 @@ void TrackLanes::paintRegion (Graphics& g, const ValueTree& r, Rectangle<float> 
     // repères de bouclage
     if ((bool) r[IDs::looped])
     {
-        const double content = r.getProperty (IDs::contentLength, r[IDs::length]);
+        const double content = jmax (0.25, (double) r.getProperty (IDs::contentLength, r[IDs::length]));
         const double len = r[IDs::length];
-        const double off = r[IDs::offset];
+        double phase = std::fmod ((double) r[IDs::offset] - (double) r[IDs::loopStart], content);
+        if (phase < 0.0) phase += content;
         g.setColour (Colours::black.withAlpha (0.45f));
-        for (double k = content - std::fmod (off, content); k < len - 0.01; k += content)
+        for (double k = content - phase; k < len - 0.01; k += content)
         {
             const float x = b.getX() + (float) (k * owner.ctx.edit.pixelsPerBeat);
             Path notch;
@@ -622,6 +756,10 @@ void TrackLanes::paintWaveform (Graphics& g, const ValueTree& r, Rectangle<float
     const double contentBeats = (double) peaks->numSamples / samplesPerBeat;
     const bool looped = r[IDs::looped];
     const double offset = r[IDs::offset];
+    const double loopStart = jlimit (0.0, contentBeats, (double) r[IDs::loopStart]);
+    double loopLength = r.getProperty (IDs::contentLength, contentBeats);
+    if (loopLength <= 0.0 || loopStart + loopLength > contentBeats)
+        loopLength = contentBeats - loopStart;
     const float gain = (float) (double) r.getProperty (IDs::gain, 1.0);
 
     const float midY = area.getCentreY();
@@ -634,7 +772,11 @@ void TrackLanes::paintWaveform (Graphics& g, const ValueTree& r, Rectangle<float
     for (int x = x0; x < x1; ++x)
     {
         double beat = (x - area.getX()) / ppb + offset;
-        if (looped) beat = std::fmod (beat, contentBeats);
+        if (looped)
+        {
+            beat = std::fmod (beat - loopStart, loopLength);
+            beat = loopStart + (beat < 0.0 ? beat + loopLength : beat);
+        }
         else if (beat >= contentBeats) break;
 
         const auto s0 = (int64) (beat * samplesPerBeat);
@@ -764,6 +906,13 @@ void TrackLanes::mouseDown (const MouseEvent& e)
         return;
     }
 
+    // écrans tactiles : appui long = clic droit (le doigt n'a pas bougé, rien n'a été déplacé)
+    Platform::armLongPress (*this, e, [this, region]
+    {
+        dragMode = DragMode::none;
+        showRegionMenu (region);
+    });
+
     dragMode = m;
     dragRegion = region;
     origStart = region[IDs::start];
@@ -828,7 +977,8 @@ void TrackLanes::mouseDrag (const MouseEvent& e)
             if (looped)
             {
                 const double content = jmax (0.25, (double) dragRegion.getProperty (IDs::contentLength, origLength));
-                off = std::fmod (std::fmod (off, content) + content, content);
+                const double loopStart = dragRegion[IDs::loopStart];
+                off = loopStart + std::fmod (std::fmod (off - loopStart, content) + content, content);
             }
             dragRegion.setProperty (IDs::offset, off, um);
             break;
@@ -936,9 +1086,7 @@ void TrackLanes::showRegionMenu (ValueTree region)
             case 3: um->beginNewTransaction ("Dupliquer"); c.edit.selectRegion (c.project.duplicateRegion (region)); break;
             case 4:
                 um->beginNewTransaction ("Boucler");
-                if (! region.hasProperty (IDs::contentLength))
-                    region.setProperty (IDs::contentLength, region[IDs::length], um);
-                region.setProperty (IDs::looped, ! (bool) region[IDs::looped], um);
+                c.project.setRegionLooped (region, ! (bool) region[IDs::looped]);
                 break;
             case 5:
             {
@@ -1062,6 +1210,7 @@ ArrangeView::ArrangeView (AppContext& c) : ctx (c), ruler (*this), lanes (*this)
     addAndMakeVisible (lanes);
     addAndMakeVisible (headerHolder);
     addAndMakeVisible (addTrackButton);
+    addAndMakeVisible (sectionsButton);
     addAndMakeVisible (hScroll);
     addAndMakeVisible (vScroll);
 
@@ -1071,6 +1220,7 @@ ArrangeView::ArrangeView (AppContext& c) : ctx (c), ruler (*this), lanes (*this)
     vScroll.setAutoHide (true);
 
     addTrackButton.onClick = [this] { addTrackFromMenu(); };
+    sectionsButton.onClick = [this] { SectionsPanel::showFor (ctx, sectionsButton); };
 
     ctx.project.state.addListener (this);
     ctx.edit.addChangeListener (this);
@@ -1114,7 +1264,9 @@ void ArrangeView::resized()
     headerHolder.setBounds (left);
 
     vScroll.setBounds (r.removeFromRight (10).withTrimmedTop (rulerHeight));
-    ruler.setBounds (r.removeFromTop (rulerHeight));
+    auto rulerRow = r.removeFromTop (rulerHeight);
+    sectionsButton.setBounds (rulerRow.removeFromRight (36).withSizeKeepingCentre (30, 30));
+    ruler.setBounds (rulerRow);
     hScroll.setBounds (r.removeFromBottom (10));
     lanes.setBounds (r);
 
@@ -1144,7 +1296,7 @@ void ArrangeView::layoutHeaders()
 
 void ArrangeView::updateScrollBars()
 {
-    const double endBeat = jmax (ctx.project.getEndBeat() + ctx.beatsPerBar() * 16, ctx.beatsPerBar() * 64);
+    const double endBeat = jmax (ctx.project.getSongEndBeat() + ctx.beatsPerBar() * 16, ctx.beatsPerBar() * 64);
     const double totalW = endBeat * ctx.edit.pixelsPerBeat;
     hScroll.setRangeLimits (0.0, jmax (totalW, (double) lanes.getWidth()));
     hScroll.setCurrentRange (scrollX, lanes.getWidth(), dontSendNotification);
@@ -1269,7 +1421,8 @@ void ArrangeView::addTrackFromMenu()
     m.addSubMenu ("Instrument plugin (VST3 / AU / LV2)", pluginMenu, instruments.size() > 0);
     m.addItem (2, "Enregistreur audio (micro, guitare…)"_u);
     m.addSeparator();
-    m.addItem (3, "Rechercher des plugins…"_u);
+    if (! Platform::isMobile)
+        m.addItem (3, "Rechercher des plugins…"_u);
 
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (&addTrackButton), [this, presets, instruments] (int r)
     {
@@ -1292,7 +1445,7 @@ void ArrangeView::addTrackFromMenu()
         {
             p.undo.beginNewTransaction ("Nouveau batteur");
             const double bar = ctx.beatsPerBar();
-            const double length = jmax (bar * 8, std::ceil (p.getEndBeat() / bar) * bar);
+            const double length = jmax (bar, std::ceil (p.getSongEndBeat() / bar - 1.0e-6) * bar);
             auto t = DrummerManager::createDrummerTrack (p, "leo", length);
             ctx.edit.selectTrack (t[IDs::id]);
             auto region = t.getChildWithName (IDs::REGION);
