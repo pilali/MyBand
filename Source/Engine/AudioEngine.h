@@ -86,6 +86,14 @@ public:
     juce::int64 getAudioRecordingOffset() const;
     /** Décalage appliqué aux prises MIDI : ce que l'on entend sort avec la latence de sortie. */
     juce::int64 getMidiRecordingOffset() const;
+
+    //==============================================================================
+    // Entrées audio
+    static constexpr int maxInputChannels = 64;
+
+    /** Active dans le périphérique les canaux d'entrée physiques demandés par une piste
+        (redémarre le périphérique seulement s'ils ne l'étaient pas). Thread principal. */
+    void ensureInputEnabled (int firstChannel, bool stereo);
     juce::File getRecordingsFolder() const;
 
     std::function<void (const juce::String&)> onError;
@@ -152,6 +160,8 @@ private:
         bool isMidi = false;
         std::atomic<float> volume { 0.8f }, pan { 0.0f }, reverbSend { 0.0f }, echoSend { 0.0f };
         std::atomic<bool> mute { false }, solo { false }, monitor { false };
+        std::atomic<int> inputChannel { 0 };          // canal d'entrée physique
+        std::atomic<bool> inputStereo { false };
         std::atomic<float> level { 0.0f };
 
         juce::ValueTree instrumentNode;
@@ -221,6 +231,14 @@ private:
     bool recordIsMidi = false;
     juce::int64 recordStart = 0, recordedSamples = 0;
     juce::int64 recordOffset = 0, recordSkipLeft = 0;   // compensation : échantillons d'entrée à ignorer
+    int recordInputChannel = 0;
+    bool recordStereo = false;
+
+    // canal physique → index dans les entrées actives passées au callback (-1 = canal inactif)
+    std::array<int, maxInputChannels> inputMap {};
+
+    /** Pointeur sur le canal d'entrée physique `physical` dans ce morceau de bloc, ou nullptr. */
+    const float* getInput (const float* const* inputs, int numInputs, int physical, int offset) const;
     std::atomic<int> inputLatency { 0 }, outputLatency { 0 };
     std::atomic<double> latencyCorrectionMs { 0.0 };
     std::vector<std::pair<juce::int64, juce::MidiMessage>> recordedMidi;

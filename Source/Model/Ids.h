@@ -54,6 +54,8 @@ namespace IDs
     MYBAND_ID (mute)
     MYBAND_ID (solo)
     MYBAND_ID (monitor)
+    MYBAND_ID (inputChannel)   // piste audio : premier canal d'entrée physique (0 = entrée 1)
+    MYBAND_ID (inputStereo)    // piste audio : paire stéréo (inputChannel, inputChannel + 1)
     MYBAND_ID (reverbSend)
     MYBAND_ID (echoSend)
 

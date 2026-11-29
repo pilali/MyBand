@@ -14,7 +14,8 @@ namespace
     {
     public:
         explicit AudioSettingsPanel (AppContext& c)
-            : ctx (c), selector (c.deviceManager, 0, 2, 0, 2, true, false, true, false)
+            // entrées : toutes celles de l'interface peuvent servir (choix par piste) ; sortie : une paire stéréo
+            : ctx (c), selector (c.deviceManager, 0, AudioEngine::maxInputChannels, 0, 2, true, false, true, false)
         {
             addAndMakeVisible (selector);
 

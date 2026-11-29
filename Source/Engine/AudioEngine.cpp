@@ -18,6 +18,9 @@ AudioEngine::AudioEngine (Project& p, PluginHost& host, AudioDeviceManager& dm, 
     recordedMidi.reserve (65536);
     writerThread.startThread();
 
+    for (int i = 0; i < maxInputChannels; ++i)
+        inputMap[(size_t) i] = i;
+
     Reverb::Parameters rp;
     rp.roomSize = 0.7f;
     rp.damping = 0.45f;
@@ -114,6 +117,11 @@ void AudioEngine::toggleRecord()
     stopPreview();
 
     const bool isMidi = Project::isMidiTrack (track);
+    const int inputChannel = jlimit (0, maxInputChannels - 1, (int) track.getProperty (IDs::inputChannel, 0));
+    const bool inputStereo = (bool) track.getProperty (IDs::inputStereo, false) && inputChannel + 1 < maxInputChannels;
+
+    if (! isMidi)
+        ensureInputEnabled (inputChannel, inputStereo);   // peut redémarrer le périphérique : avant le calcul de latence
 
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
     File file;
@@ -136,7 +144,7 @@ void AudioEngine::toggleRecord()
         WavAudioFormat wav;
         auto w = wav.createWriterFor (stream, AudioFormatWriterOptions{}
                                                   .withSampleRate (getSampleRate())
-                                                  .withNumChannels (1)
+                                                  .withNumChannels (inputStereo ? 2 : 1)
                                                   .withBitsPerSample (24));
         if (w == nullptr)
         {
@@ -158,6 +166,8 @@ void AudioEngine::toggleRecord()
     recordStart = position;
     recordedSamples = 0;
     recordOffset = offset;
+    recordInputChannel = inputChannel;
+    recordStereo = inputStereo;
     // le son joué à la position P revient à l'entrée « offset » échantillons plus tard :
     // on ignore ce début pour que l'échantillon 0 du fichier tombe sur recordStart
     recordSkipLeft = isMidi ? 0 : offset;
@@ -269,6 +279,62 @@ File AudioEngine::getRecordingsFolder() const
         return projectFile.getSiblingFile (projectFile.getFileNameWithoutExtension() + " - Audio");
 
     return Platform::getUserFolder().getChildFile ("Enregistrements");
+}
+
+void AudioEngine::ensureInputEnabled (int firstChannel, bool stereo)
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+
+    const int available = device->getInputChannelNames().size();
+
+    if (firstChannel + (stereo ? 1 : 0) >= available)
+    {
+        if (onError)
+            onError ("L'entrée "_u + String (firstChannel + 1) + (stereo ? "-" + String (firstChannel + 2) : String())
+                     + " n'existe pas sur « "_u + device->getName() + " » ("_u + String (available)
+                     + " entrées) : la piste enregistrera du silence. Choisissez une autre entrée dans ses réglages."_u);
+    }
+
+    auto setup = deviceManager.getAudioDeviceSetup();
+    auto wanted = setup.inputChannels;
+
+    if (setup.useDefaultInputChannels)
+        wanted = device->getActiveInputChannels();
+
+    bool changed = false;
+    for (int ch = firstChannel; ch <= firstChannel + (stereo ? 1 : 0); ++ch)
+    {
+        if (ch < available && ! wanted[ch])
+        {
+            wanted.setBit (ch);
+            changed = true;
+        }
+    }
+
+    if (! changed)
+        return;
+
+    setup.useDefaultInputChannels = false;
+    setup.inputChannels = wanted;
+    const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+
+    if (err.isNotEmpty() && onError)
+        onError ("Impossible d'activer l'entrée audio :\n"_u + err);
+}
+
+const float* AudioEngine::getInput (const float* const* inputs, int numInputs, int physical, int offset) const
+{
+    if (inputs == nullptr || physical < 0 || physical >= maxInputChannels)
+        return nullptr;
+
+    const int index = inputMap[(size_t) physical];
+
+    if (index < 0 || index >= numInputs || inputs[index] == nullptr)
+        return nullptr;
+
+    return inputs[index] + offset;
 }
 
 int64 AudioEngine::getAudioRecordingOffset() const
@@ -499,11 +565,16 @@ void AudioEngine::valueTreePropertyChanged (ValueTree& tree, const Identifier& p
     if (tree.hasType (IDs::TRACK))
     {
         if (prop == IDs::volume || prop == IDs::pan || prop == IDs::mute || prop == IDs::solo
-             || prop == IDs::monitor || prop == IDs::reverbSend || prop == IDs::echoSend || prop == IDs::name
+             || prop == IDs::monitor || prop == IDs::inputChannel || prop == IDs::inputStereo || prop == IDs::reverbSend || prop == IDs::echoSend || prop == IDs::name
              || prop == IDs::colour)
         {
             if (auto* p = findPlayer (tree[IDs::id]))
                 applyTrackParams (*p, tree);
+
+            // écoute de l'entrée : le canal choisi doit être actif dans le périphérique
+            if ((prop == IDs::monitor || prop == IDs::inputChannel || prop == IDs::inputStereo)
+                 && (bool) tree[IDs::monitor] && ! Project::isMidiTrack (tree))
+                ensureInputEnabled ((int) tree.getProperty (IDs::inputChannel, 0), (bool) tree.getProperty (IDs::inputStereo, false));
             return;
         }
     }
@@ -535,6 +606,8 @@ void AudioEngine::applyTrackParams (TrackPlayer& p, const ValueTree& t)
     p.mute = (bool) t.getProperty (IDs::mute, false);
     p.solo = (bool) t.getProperty (IDs::solo, false);
     p.monitor = (bool) t.getProperty (IDs::monitor, false);
+    p.inputChannel = jlimit (0, maxInputChannels - 1, (int) t.getProperty (IDs::inputChannel, 0));
+    p.inputStereo = (bool) t.getProperty (IDs::inputStereo, false);
     p.reverbSend = (float) (double) t.getProperty (IDs::reverbSend, 0.0);
     p.echoSend = (float) (double) t.getProperty (IDs::echoSend, 0.0);
 }
@@ -892,7 +965,15 @@ void AudioEngine::audioDeviceAboutToStart (AudioIODevice* device)
     inputLatency = jmax (0, device->getInputLatencyInSamples());
     outputLatency = jmax (0, device->getOutputLatencyInSamples());
 
+    // le callback ne reçoit que les entrées actives, dans l'ordre : index = rang parmi elles
+    std::array<int, maxInputChannels> map;
+    const auto active = device->getActiveInputChannels();
+    int index = 0;
+    for (int ch = 0; ch < maxInputChannels; ++ch)
+        map[(size_t) ch] = active[ch] ? index++ : -1;
+
     const ScopedLock sl (graphLock);
+    inputMap = map;
     const bool changed = newRate != sampleRate || newBlock != blockSize;
     sampleRate = newRate;
     blockSize = newBlock;
@@ -941,8 +1022,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputs, 
         const int n = jmin (numSamples - done, masterBuffer.getNumSamples());
         AudioBuffer<float> view (masterBuffer.getArrayOfWritePointers(), 2, n);
 
-        const float* offsetInputs[16] = {};
-        const int numIn = jmin (numInputs, 16);
+        const float* offsetInputs[maxInputChannels] = {};
+        const int numIn = jmin (numInputs, maxInputChannels);
         for (int i = 0; i < numIn; ++i)
             offsetInputs[i] = inputs[i] != nullptr ? inputs[i] + done : nullptr;
 
@@ -1099,18 +1180,19 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
 
             if (toWrite > 0)
             {
-                const float* ch0 = (numInputs > 0 && inputs[0] != nullptr) ? inputs[0] + inputOffset + skip : nullptr;
+                // canal absent (périphérique changé en cours de prise) : silence
+                previewScratch.clear (0, 0, toWrite);
+                const float* silence = previewScratch.getReadPointer (0);
 
-                if (ch0 != nullptr)
+                const float* chans[2];
+                for (int c = 0; c < (recordStereo ? 2 : 1); ++c)
                 {
-                    recordWriter->write (&ch0, toWrite);
+                    chans[c] = getInput (inputs, numInputs, recordInputChannel + c, inputOffset + skip);
+                    if (chans[c] == nullptr)
+                        chans[c] = silence;
                 }
-                else
-                {
-                    previewScratch.clear (0, 0, toWrite);
-                    const float* silence = previewScratch.getReadPointer (0);
-                    recordWriter->write (&silence, toWrite);
-                }
+
+                recordWriter->write (chans, toWrite);
             }
         }
 
@@ -1163,10 +1245,15 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
             {
                 tp.midi.addEvents (chunkMidi, 0, numSamples, 0);
             }
-            else if (tp.monitor && numInputs > 0 && inputs[0] != nullptr)
+            else if (tp.monitor)
             {
-                for (int ch = 0; ch < 2; ++ch)
-                    view.addFrom (ch, 0, inputs[0] + inputOffset, numSamples);
+                // entrée mono : au centre ; paire stéréo : gauche / droite
+                const int in = tp.inputChannel.load();
+                const float* left = getInput (inputs, numInputs, in, inputOffset);
+                const float* right = tp.inputStereo.load() ? getInput (inputs, numInputs, in + 1, inputOffset) : left;
+
+                if (left != nullptr)  view.addFrom (0, 0, left, numSamples);
+                if (right != nullptr) view.addFrom (1, 0, right, numSamples);
             }
         }
 

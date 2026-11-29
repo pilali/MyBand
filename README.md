@@ -80,7 +80,7 @@ L'application se trouve dans `build/MyBand_artefacts/Release/`.
 | Zoom | Cmd + molette, ou pincement sur le trackpad |
 | Exporter | Morceaux → Exporter le mixage (**Cmd+E**) |
 
-L'enregistrement se fait sur la **piste sélectionnée** (audio : première entrée de la carte son ; MIDI : clavier à l'écran et claviers MIDI branchés).
+L'enregistrement se fait sur la **piste sélectionnée** (audio : l'entrée choisie dans les réglages de la piste, mono ou paire stéréo de l'interface, la première par défaut ; MIDI : clavier à l'écran et claviers MIDI branchés). Les prises sont recalées de la latence annoncée par le pilote ; une correction manuelle se règle dans les réglages audio.
 
 Export sans interface :
 
