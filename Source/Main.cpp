@@ -56,6 +56,7 @@ public:
         pluginHost->getPluginFilesFolder = [this] { return project.getPluginFilesFolder(); };
         project.resetToNew();
         engine = std::make_unique<AudioEngine> (project, *pluginHost, deviceManager, formatManager);
+        engine->setLatencyCorrectionMs (properties.getUserSettings()->getDoubleValue ("latencyCorrectionMs", 0.0));
         drummers = std::make_unique<DrummerManager> (project);
         sectionExtender = std::make_unique<SongSections::AutoExtender> (project);
         loops = std::make_unique<LoopLibrary> (formatManager, properties);

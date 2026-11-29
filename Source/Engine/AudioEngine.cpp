@@ -148,6 +148,8 @@ void AudioEngine::toggleRecord()
         writer = std::make_unique<AudioFormatWriter::ThreadedWriter> (w.release(), writerThread, 65536);
     }
 
+    const auto offset = isMidi ? getMidiRecordingOffset() : getAudioRecordingOffset();
+
     const ScopedLock sl (graphLock);
     recordWriter = std::move (writer);
     recordFile = file;
@@ -155,6 +157,10 @@ void AudioEngine::toggleRecord()
     recordTrackId = selectedTrack;
     recordStart = position;
     recordedSamples = 0;
+    recordOffset = offset;
+    // le son joué à la position P revient à l'entrée « offset » échantillons plus tard :
+    // on ignore ce début pour que l'échantillon 0 du fichier tombe sur recordStart
+    recordSkipLeft = isMidi ? 0 : offset;
     recordedMidi.clear();
     recording = true;
     playing = true;
@@ -164,7 +170,7 @@ void AudioEngine::finishRecording()
 {
     std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
     std::vector<std::pair<int64, MidiMessage>> midiEvents;
-    int64 start, length;
+    int64 start, length, offset;
     double spb;
     File file;
     int trackId;
@@ -178,18 +184,27 @@ void AudioEngine::finishRecording()
         recordedMidi.reserve (65536);
         start = recordStart;
         length = recordedSamples;
+        offset = recordOffset;
         spb = snapshot != nullptr ? snapshot->samplesPerBeat : 0.0;
         file = recordFile;
         trackId = recordTrackId;
         isMidi = recordIsMidi;
     }
 
+    // la prise audio a perdu ses « offset » premiers échantillons (latence compensée)
+    if (! isMidi)
+        length -= offset;
+
     writer.reset();  // vide le tampon et ferme le fichier
 
     auto track = project.findTrack (trackId);
 
     if (! track.isValid() || spb <= 0 || length <= 0)
+    {
+        if (! isMidi && length <= 0)
+            file.deleteFile();   // prise plus courte que la latence compensée : rien d'utile
         return;
+    }
 
     const double startBeat = (double) start / spb;
     const double lengthBeats = (double) length / spb;
@@ -254,6 +269,17 @@ File AudioEngine::getRecordingsFolder() const
         return projectFile.getSiblingFile (projectFile.getFileNameWithoutExtension() + " - Audio");
 
     return Platform::getUserFolder().getChildFile ("Enregistrements");
+}
+
+int64 AudioEngine::getAudioRecordingOffset() const
+{
+    const auto correction = (int64) std::round (latencyCorrectionMs.load() * getSampleRate() / 1000.0);
+    return jmax<int64> (0, (int64) inputLatency.load() + (int64) outputLatency.load() + correction);
+}
+
+int64 AudioEngine::getMidiRecordingOffset() const
+{
+    return outputLatency.load();
 }
 
 float AudioEngine::getTrackLevel (int trackId) const
@@ -863,6 +889,8 @@ void AudioEngine::audioDeviceAboutToStart (AudioIODevice* device)
 {
     const double newRate = device->getCurrentSampleRate();
     const int newBlock = device->getCurrentBufferSizeSamples();
+    inputLatency = jmax (0, device->getInputLatencyInSamples());
+    outputLatency = jmax (0, device->getOutputLatencyInSamples());
 
     const ScopedLock sl (graphLock);
     const bool changed = newRate != sampleRate || newBlock != blockSize;
@@ -1064,24 +1092,32 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
     {
         if (recordWriter != nullptr)
         {
-            const float* ch0 = (numInputs > 0 && inputs[0] != nullptr) ? inputs[0] + inputOffset : nullptr;
+            // compensation de latence : le début de l'entrée précède le premier son entendu
+            const int skip = (int) jmin<int64> (recordSkipLeft, numSamples);
+            recordSkipLeft -= skip;
+            const int toWrite = numSamples - skip;
 
-            if (ch0 != nullptr)
+            if (toWrite > 0)
             {
-                recordWriter->write (&ch0, numSamples);
-            }
-            else
-            {
-                previewScratch.clear (0, 0, numSamples);
-                const float* silence = previewScratch.getReadPointer (0);
-                recordWriter->write (&silence, numSamples);
+                const float* ch0 = (numInputs > 0 && inputs[0] != nullptr) ? inputs[0] + inputOffset + skip : nullptr;
+
+                if (ch0 != nullptr)
+                {
+                    recordWriter->write (&ch0, toWrite);
+                }
+                else
+                {
+                    previewScratch.clear (0, 0, toWrite);
+                    const float* silence = previewScratch.getReadPointer (0);
+                    recordWriter->write (&silence, toWrite);
+                }
             }
         }
 
         if (recordIsMidi)
             for (const auto meta : chunkMidi)
                 if (recordedMidi.size() < recordedMidi.capacity())
-                    recordedMidi.emplace_back (pos + meta.samplePosition, meta.getMessage());
+                    recordedMidi.emplace_back (pos + meta.samplePosition - recordOffset, meta.getMessage());
 
         recordedSamples += numSamples;
     }

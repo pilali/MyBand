@@ -71,6 +71,21 @@ public:
     void endOfflineRender();
 
     double getSampleRate() const               { return sampleRate > 0 ? sampleRate : 44100.0; }
+
+    //==============================================================================
+    // Compensation de latence à l'enregistrement
+    /** Latences d'entrée et de sortie annoncées par le pilote (en échantillons). */
+    int getInputLatency() const                { return inputLatency.load(); }
+    int getOutputLatency() const               { return outputLatency.load(); }
+
+    /** Correction manuelle ajoutée à l'aller-retour annoncé par le pilote (en ms, peut être négative). */
+    void setLatencyCorrectionMs (double ms)    { latencyCorrectionMs = ms; }
+    double getLatencyCorrectionMs() const      { return latencyCorrectionMs.load(); }
+
+    /** Décalage appliqué aux prises audio : entrée + sortie + correction manuelle, jamais négatif. */
+    juce::int64 getAudioRecordingOffset() const;
+    /** Décalage appliqué aux prises MIDI : ce que l'on entend sort avec la latence de sortie. */
+    juce::int64 getMidiRecordingOffset() const;
     juce::File getRecordingsFolder() const;
 
     std::function<void (const juce::String&)> onError;
@@ -205,6 +220,9 @@ private:
     int recordTrackId = -1;
     bool recordIsMidi = false;
     juce::int64 recordStart = 0, recordedSamples = 0;
+    juce::int64 recordOffset = 0, recordSkipLeft = 0;   // compensation : échantillons d'entrée à ignorer
+    std::atomic<int> inputLatency { 0 }, outputLatency { 0 };
+    std::atomic<double> latencyCorrectionMs { 0.0 };
     std::vector<std::pair<juce::int64, juce::MidiMessage>> recordedMidi;
 
     //==============================================================================

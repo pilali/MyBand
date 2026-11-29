@@ -8,6 +8,81 @@ namespace
 {
     const String songExtension = ".myband";
 
+    /** Réglages audio : choix du périphérique (ASIO, WASAPI…), puis latence et sa correction. */
+    class AudioSettingsPanel : public Component,
+                               private Timer
+    {
+    public:
+        explicit AudioSettingsPanel (AppContext& c)
+            : ctx (c), selector (c.deviceManager, 0, 2, 0, 2, true, false, true, false)
+        {
+            addAndMakeVisible (selector);
+
+            latencyLabel.setColour (Label::textColourId, Theme::textDim);
+            addAndMakeVisible (latencyLabel);
+
+            correctionLabel.setText ("Correction de la latence d'enregistrement", dontSendNotification);
+            addAndMakeVisible (correctionLabel);
+
+            correction.setSliderStyle (Slider::LinearHorizontal);
+            correction.setTextBoxStyle (Slider::TextBoxRight, false, 80, 22);
+            correction.setRange (-100.0, 100.0, 0.1);
+            correction.setTextValueSuffix (" ms");
+            correction.setDoubleClickReturnValue (true, 0.0);
+            correction.setValue (ctx.engine.getLatencyCorrectionMs(), dontSendNotification);
+            correction.setTooltip ("Ajoutée à la latence annoncée par le pilote. Augmentez-la si les prises "
+                                   "arrivent en retard sur le tempo, diminuez-la si elles sont en avance."_u);
+            correction.onValueChange = [this]
+            {
+                ctx.engine.setLatencyCorrectionMs (correction.getValue());
+                ctx.properties.getUserSettings()->setValue ("latencyCorrectionMs", correction.getValue());
+                updateLatency();
+            };
+            addAndMakeVisible (correction);
+
+            updateLatency();
+            startTimer (500);   // le périphérique peut changer depuis le sélecteur ou le panneau du pilote
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (8);
+            auto bottom = r.removeFromBottom (78);
+            selector.setBounds (r);
+
+            latencyLabel.setBounds (bottom.removeFromTop (24));
+            correctionLabel.setBounds (bottom.removeFromTop (24));
+            correction.setBounds (bottom.removeFromTop (26));
+        }
+
+    private:
+        AppContext& ctx;
+        AudioDeviceSelectorComponent selector;
+        Label latencyLabel, correctionLabel;
+        Slider correction;
+
+        void timerCallback() override { updateLatency(); }
+
+        void updateLatency()
+        {
+            auto* device = ctx.deviceManager.getCurrentAudioDevice();
+
+            if (device == nullptr || device->getCurrentSampleRate() <= 0)
+            {
+                latencyLabel.setText ("Aucun périphérique audio actif."_u, dontSendNotification);
+                return;
+            }
+
+            const double sr = device->getCurrentSampleRate();
+            auto ms = [sr] (int64 samples) { return String ((double) samples * 1000.0 / sr, 1) + " ms"; };
+
+            latencyLabel.setText ("Latence du pilote : entrée "_u + ms (ctx.engine.getInputLatency())
+                                    + ", sortie " + ms (ctx.engine.getOutputLatency())
+                                    + "  —  compensation des prises : "_u + ms (ctx.engine.getAudioRecordingOffset()),
+                                  dontSendNotification);
+        }
+    };
+
     /** Export du mixage sur un thread de travail avec barre de progression. */
     class ExportJob : public ThreadWithProgressWindow
     {
@@ -398,11 +473,11 @@ void MainComponent::showSettingsMenu()
 
 void MainComponent::showAudioSettings()
 {
-    auto* selector = new AudioDeviceSelectorComponent (ctx.deviceManager, 0, 2, 0, 2, true, false, true, false);
-    selector->setSize (520, 480);
+    auto* panel = new AudioSettingsPanel (ctx);
+    panel->setSize (560, 580);
 
     DialogWindow::LaunchOptions o;
-    o.content.setOwned (selector);
+    o.content.setOwned (panel);
     o.dialogTitle = "Réglages audio et MIDI"_u;
     o.dialogBackgroundColour = Theme::panel;
     o.escapeKeyTriggersCloseButton = true;
