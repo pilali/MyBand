@@ -25,6 +25,7 @@ private:
     AppContext& ctx;
     juce::TextButton muteButton { "M" }, soloButton { "S" };
     IconButton monitorButton { "Écoute de l'entrée (attention à l'effet Larsen avec des haut-parleurs)"_u, Icons::mic(), Theme::record };
+    IconButton armButton { "Armer pour l'enregistrement : toutes les pistes armées enregistrent ensemble"_u, Icons::record(), Theme::record };
     juce::Slider volume;
     float level = 0.0f;
     juce::Rectangle<int> iconArea, nameArea;

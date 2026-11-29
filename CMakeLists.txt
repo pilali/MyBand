@@ -53,6 +53,34 @@ if(WIN32)
     endif()
 endif()
 
+# Windows : pilotes ASIO via le SDK officiel de Steinberg, utilisé sous sa licence GPLv3 (compatible
+# avec l'AGPLv3 de MyBand). Le SDK n'est pas versionné : il est téléchargé chez Steinberg (empreinte
+# SHA-256 vérifiée), ou pris dans MYBAND_ASIO_SDK_DIR (dossier ASIOSDK contenant common/iasiodrv.h).
+set(MYBAND_ASIO FALSE)
+if(WIN32)
+    option(MYBAND_WITH_ASIO "Prise en charge des pilotes ASIO (SDK Steinberg, GPLv3)" ON)
+    set(MYBAND_ASIO_SDK_DIR "" CACHE PATH "Dossier du SDK ASIO (vide = téléchargement)")
+
+    if(MYBAND_WITH_ASIO)
+        if(NOT MYBAND_ASIO_SDK_DIR)
+            include(FetchContent)
+            FetchContent_Declare(asiosdk
+                URL https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip
+                URL_HASH SHA256=d5ebf0c20dd2c5f43771fd0c1418f4b361bf52434ee670097cfa6b3a335e2eca
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+            FetchContent_MakeAvailable(asiosdk)
+            set(MYBAND_ASIO_SDK_DIR ${asiosdk_SOURCE_DIR})
+        endif()
+
+        if(EXISTS ${MYBAND_ASIO_SDK_DIR}/common/iasiodrv.h)
+            set(MYBAND_ASIO TRUE)
+            message(STATUS "SDK ASIO : ${MYBAND_ASIO_SDK_DIR}")
+        else()
+            message(WARNING "SDK ASIO introuvable dans ${MYBAND_ASIO_SDK_DIR} : ASIO désactivé")
+        endif()
+    endif()
+endif()
+
 juce_add_gui_app(MyBand
     PRODUCT_NAME "MyBand"
     COMPANY_NAME "MyBand Project"
@@ -82,7 +110,13 @@ target_compile_definitions(MyBand PRIVATE
     JUCE_PLUGINHOST_AU=$<IF:$<PLATFORM_ID:Darwin>,1,0>
     JUCE_PLUGINHOST_LADSPA=${MYBAND_LADSPA}
     JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_ASIO=$<BOOL:${MYBAND_ASIO}>
     $<$<BOOL:${MYBAND_WEBVIEW2}>:JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1>)
+
+if(MYBAND_ASIO)
+    # seuls les en-têtes d'interface (common/) sont nécessaires : JUCE implémente lui-même l'hôte ASIO
+    target_include_directories(MyBand PRIVATE ${MYBAND_ASIO_SDK_DIR}/common)
+endif()
 
 # Fichiers web des interfaces modgui (moteur modgui.js de mod-ui), embarqués sous forme de zip
 file(GLOB_RECURSE MYBAND_MODGUI_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Resources/modgui/*)

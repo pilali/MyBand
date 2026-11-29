@@ -96,7 +96,9 @@ TrackInspector::TrackInspector (AppContext& c) : ctx (c)
 
     instrumentLabel.setText ("INSTRUMENT", dontSendNotification);
     effectsLabel.setText ("EFFETS (plugins)", dontSendNotification);
-    for (auto* l : { &instrumentLabel, &effectsLabel })
+    inputLabel.setText ("ENTRÉE"_u, dontSendNotification);
+    outputLabel.setText ("SORTIE", dontSendNotification);
+    for (auto* l : { &instrumentLabel, &effectsLabel, &inputLabel, &outputLabel })
     {
         l->setFont (Theme::font (11.0f, true));
         l->setColour (Label::textColourId, Theme::textDim);
@@ -119,6 +121,15 @@ TrackInspector::TrackInspector (AppContext& c) : ctx (c)
     };
     addAndMakeVisible (showInstrumentButton);
 
+    inputBox.setTooltip ("Entrée de l'interface audio enregistrée (et écoutée) sur cette piste"_u);
+    inputBox.onChange = [this] { inputChosen(); };
+    addAndMakeVisible (inputBox);
+
+    outputBox.setTooltip ("Sortie principale (mixage) ou paire de sorties séparée de l'interface audio, "
+                          "après volume et panoramique ; l'export du morceau mixe toutes les pistes"_u);
+    outputBox.onChange = [this] { outputChosen(); };
+    addAndMakeVisible (outputBox);
+
     addEffectButton.onClick = [this] { showAddEffectMenu(); };
     addAndMakeVisible (addEffectButton);
     addEffectButton.setEnabled (! Platform::isMobile);   // pas de plugins d'effet sur Android
@@ -129,6 +140,7 @@ TrackInspector::TrackInspector (AppContext& c) : ctx (c)
     bindKnob (echo, IDs::echoSend, 0.0, 1.0, 0.0);
 
     ctx.edit.addChangeListener (this);
+    ctx.deviceManager.addChangeListener (this);   // la liste des entrées suit le périphérique
     ctx.project.state.addListener (this);
     setTrack (ctx.project.findTrack (ctx.edit.selectedTrackId));
 }
@@ -136,6 +148,7 @@ TrackInspector::TrackInspector (AppContext& c) : ctx (c)
 TrackInspector::~TrackInspector()
 {
     ctx.edit.removeChangeListener (this);
+    ctx.deviceManager.removeChangeListener (this);
     ctx.project.state.removeListener (this);
 }
 
@@ -152,8 +165,15 @@ void TrackInspector::bindKnob (Knob& k, const Identifier& id, double min, double
     addAndMakeVisible (k);
 }
 
-void TrackInspector::changeListenerCallback (ChangeBroadcaster*)
+void TrackInspector::changeListenerCallback (ChangeBroadcaster* source)
 {
+    if (source == &ctx.deviceManager)
+    {
+        updateInputBox();
+        updateOutputBox();
+        return;
+    }
+
     auto t = ctx.project.findTrack (ctx.edit.selectedTrackId);
     if (t != track)
         setTrack (t);
@@ -170,7 +190,7 @@ void TrackInspector::rebuild()
     effectRows.clear();
     const bool valid = track.isValid();
 
-    for (auto* c : std::initializer_list<Component*> { &title, &instrumentLabel, &effectsLabel, &instrumentButton,
+    for (auto* c : std::initializer_list<Component*> { &title, &instrumentLabel, &effectsLabel, &inputLabel, &inputBox, &outputLabel, &outputBox, &instrumentButton,
                                                        &showInstrumentButton, &addEffectButton, &volume, &pan, &reverb, &echo })
         c->setVisible (valid);
 
@@ -186,6 +206,10 @@ void TrackInspector::rebuild()
     instrumentLabel.setVisible (isMidi);
     instrumentButton.setVisible (isMidi);
     showInstrumentButton.setVisible (isMidi);
+    inputLabel.setVisible (! isMidi);
+    inputBox.setVisible (! isMidi);
+    updateInputBox();
+    updateOutputBox();
 
     if (isMidi)
     {
@@ -218,6 +242,10 @@ void TrackInspector::valueTreePropertyChanged (ValueTree& t, const Identifier& p
     {
         if (p == IDs::name)
             title.setText (track[IDs::name].toString(), dontSendNotification);
+        else if (p == IDs::inputChannel || p == IDs::inputStereo)
+            updateInputBox();   // annuler / rétablir
+        else if (p == IDs::outputChannel)
+            updateOutputBox();
         else if (p == IDs::volume && ! volume.slider.isMouseButtonDown())
             volume.slider.setValue (track[p], dontSendNotification);
         else if (p == IDs::pan && ! pan.slider.isMouseButtonDown())
@@ -261,6 +289,125 @@ void TrackInspector::valueTreeChildOrderChanged (ValueTree& parent, int, int)
 {
     if (parent.isAChildOf (track))
         rebuild();
+}
+
+namespace
+{
+    // identifiants du menu des entrées : mono = 1 + canal, stéréo = 1001 + premier canal
+    constexpr int monoBase = 1, stereoBase = 1001;
+}
+
+void TrackInspector::updateInputBox()
+{
+    inputBox.clear (dontSendNotification);
+
+    if (! track.isValid() || Project::isMidiTrack (track))
+        return;
+
+    StringArray names;
+    if (auto* device = ctx.deviceManager.getCurrentAudioDevice())
+        names = device->getInputChannelNames();
+
+    const int numNames = jmin (names.size(), AudioEngine::maxInputChannels);
+    const int channel = (int) track.getProperty (IDs::inputChannel, 0);
+    const bool stereo = (bool) track.getProperty (IDs::inputStereo, false);
+    const int selectedId = (stereo ? stereoBase : monoBase) + channel;
+
+    auto label = [&names] (int ch)
+    {
+        auto n = names[ch].trim();
+        return "Entrée "_u + String (ch + 1) + (n.isNotEmpty() && n != String (ch + 1) ? "  (" + n + ")" : String());
+    };
+
+    inputBox.addSectionHeading ("Mono");
+    for (int ch = 0; ch < numNames; ++ch)
+        inputBox.addItem (label (ch), monoBase + ch);
+
+    if (numNames >= 2)
+    {
+        inputBox.addSectionHeading ("Stéréo"_u);
+        for (int ch = 0; ch + 1 < numNames; ch += 2)
+            inputBox.addItem ("Entrées "_u + String (ch + 1) + "-" + String (ch + 2), stereoBase + ch);
+    }
+
+    // entrée mémorisée absente du périphérique actuel : on la garde visible, signalée
+    if (inputBox.indexOfItemId (selectedId) < 0)
+    {
+        inputBox.addSeparator();
+        inputBox.addItem ((stereo ? "Entrées "_u + String (channel + 1) + "-" + String (channel + 2)
+                                  : "Entrée "_u + String (channel + 1)) + " (indisponible)"_u, selectedId);
+    }
+
+    inputBox.setSelectedId (selectedId, dontSendNotification);
+}
+
+void TrackInspector::inputChosen()
+{
+    const int id = inputBox.getSelectedId();
+    if (! track.isValid() || id <= 0)
+        return;
+
+    const bool stereo = id >= stereoBase;
+    const int channel = id - (stereo ? stereoBase : monoBase);
+
+    if (channel == (int) track.getProperty (IDs::inputChannel, 0) && stereo == (bool) track.getProperty (IDs::inputStereo, false))
+        return;
+
+    auto* um = &ctx.project.undo;
+    um->beginNewTransaction ("Changer d'entrée"_u);
+    track.setProperty (IDs::inputChannel, channel, um);
+    track.setProperty (IDs::inputStereo, stereo, um);
+    ctx.engine.ensureInputEnabled (channel, stereo);
+}
+
+void TrackInspector::updateOutputBox()
+{
+    outputBox.clear (dontSendNotification);
+
+    if (! track.isValid())
+        return;
+
+    StringArray names;
+    if (auto* device = ctx.deviceManager.getCurrentAudioDevice())
+        names = device->getOutputChannelNames();
+
+    const int numNames = jmin (names.size(), AudioEngine::maxOutputChannels);
+    const int channel = (int) track.getProperty (IDs::outputChannel, -1);
+    const int master = ctx.engine.getMasterOutput();
+    const int selectedId = channel < 0 ? monoBase : stereoBase + channel;
+
+    outputBox.addItem ("Sortie principale (mixage, sorties "_u + String (master + 1) + "-" + String (master + 2) + ")", monoBase);
+
+    if (numNames >= 2)
+    {
+        outputBox.addSectionHeading ("Sorties séparées"_u);
+        for (int ch = 0; ch + 1 < numNames; ch += 2)
+            if (ch != master)
+                outputBox.addItem ("Sorties "_u + String (ch + 1) + "-" + String (ch + 2), stereoBase + ch);
+    }
+
+    if (outputBox.indexOfItemId (selectedId) < 0)
+    {
+        outputBox.addSeparator();
+        outputBox.addItem ("Sorties "_u + String (channel + 1) + "-" + String (channel + 2)
+                           + (channel == master ? " (principales)"_u : " (indisponibles : mixage principal)"_u), selectedId);
+    }
+
+    outputBox.setSelectedId (selectedId, dontSendNotification);
+}
+
+void TrackInspector::outputChosen()
+{
+    const int id = outputBox.getSelectedId();
+    if (! track.isValid() || id <= 0)
+        return;
+
+    const int channel = id >= stereoBase ? id - stereoBase : -1;
+    if (channel == (int) track.getProperty (IDs::outputChannel, -1))
+        return;
+
+    ctx.project.undo.beginNewTransaction ("Changer de sortie");
+    track.setProperty (IDs::outputChannel, channel, &ctx.project.undo);   // le moteur active la paire au besoin
 }
 
 void TrackInspector::showInstrumentMenu()
@@ -360,6 +507,20 @@ void TrackInspector::resized()
         showInstrumentButton.setBounds (row.removeFromRight (100));
         row.removeFromRight (6);
         instrumentButton.setBounds (row);
+        r.removeFromTop (10);
+    }
+
+    if (inputBox.isVisible())
+    {
+        inputLabel.setBounds (r.removeFromTop (16));
+        inputBox.setBounds (r.removeFromTop (30).withWidth (jmin (320, r.getWidth())));
+        r.removeFromTop (10);
+    }
+
+    if (outputBox.isVisible())
+    {
+        outputLabel.setBounds (r.removeFromTop (16));
+        outputBox.setBounds (r.removeFromTop (30).withWidth (jmin (320, r.getWidth())));
         r.removeFromTop (10);
     }
 

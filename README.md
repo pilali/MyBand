@@ -42,6 +42,8 @@ sudo apt install libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig
 
 Sous Windows, les interfaces modgui utilisent WebView2 : installez le paquet NuGet `Microsoft.Web.WebView2` (voir la CI) et indiquez son dossier avec `-DJUCE_WEBVIEW2_PACKAGE_LOCATION=…`, sinon MyBand se compile sans modgui.
 
+Sous Windows, MyBand prend en charge les pilotes ASIO grâce au SDK ASIO de Steinberg, utilisé sous sa licence GPLv3. CMake le télécharge automatiquement depuis le site de Steinberg (empreinte vérifiée). Hors ligne, indiquez un SDK déjà extrait avec `-DMYBAND_ASIO_SDK_DIR=…/ASIOSDK`, ou désactivez ASIO avec `-DMYBAND_WITH_ASIO=OFF`. Le choix du pilote, de la fréquence, de la taille de tampon, des canaux et l'accès au panneau de contrôle du pilote se font dans les réglages audio.
+
 GTK et WebKitGTK ne servent qu'à la compilation : à l'exécution, ils sont chargés s'ils sont présents (sinon les interfaces modgui sont simplement indisponibles). LADSPA est désactivé si `ladspa.h` est absent.
 
 ### Android
@@ -78,7 +80,11 @@ L'application se trouve dans `build/MyBand_artefacts/Release/`.
 | Zoom | Cmd + molette, ou pincement sur le trackpad |
 | Exporter | Morceaux → Exporter le mixage (**Cmd+E**) |
 
-L'enregistrement se fait sur la **piste sélectionnée** (audio : première entrée de la carte son ; MIDI : clavier à l'écran et claviers MIDI branchés).
+L'enregistrement se fait sur la **piste sélectionnée** (audio : l'entrée choisie dans les réglages de la piste, mono ou paire stéréo de l'interface, la première par défaut ; MIDI : clavier à l'écran et claviers MIDI branchés). Les prises sont recalées de la latence annoncée par le pilote ; une correction manuelle se règle dans les réglages audio.
+
+Pour enregistrer **plusieurs pistes à la fois** (une batterie multimicro, un groupe…), armez-les avec leur bouton rond : toutes les pistes armées enregistrent ensemble, chacune sur son entrée (pistes audio) ou depuis les claviers MIDI (pistes d'instrument). Sans piste armée, c'est la piste sélectionnée qui enregistre.
+
+Chaque piste peut sortir sur le **mixage principal** ou sur une **paire de sorties séparée** de l'interface audio (réglages de la piste, « Sortie »), après son volume et son panoramique : retours casque, console externe… La paire du mixage principal se choisit dans les réglages audio. L'export du morceau mixe toutes les pistes, sorties séparées comprises. Tout cela vaut pour tous les systèmes (ASIO et WASAPI sous Windows, Core Audio sous macOS, ALSA et JACK sous Linux, Android).
 
 Export sans interface :
 
@@ -133,3 +139,5 @@ Un morceau est un fichier XML `.myband`. Les fichiers audio sont référencés p
 MyBand est distribué sous **GNU AGPL v3** (voir `LICENSE`), licence imposée par la version open source de [JUCE](https://juce.com). Voir `docs/ARCHITECTURE.md` pour l'organisation du code.
 
 Le moteur d'affichage des modgui (`Resources/modgui`, hors `myband/`) provient de [mod-ui](https://github.com/mod-audio/mod-ui) (MOD Audio, AGPL v3), avec jQuery, mustache.js et sprintf.js sous leurs licences respectives.
+
+Les binaires Windows incluent le SDK ASIO de Steinberg Media Technologies GmbH, utilisé sous l'option GPLv3 de sa double licence (compatible avec l'AGPL v3 selon la section 13 des deux licences). ASIO est une marque déposée de Steinberg Media Technologies GmbH.

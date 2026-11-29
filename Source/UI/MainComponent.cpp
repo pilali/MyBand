@@ -8,6 +8,130 @@ namespace
 {
     const String songExtension = ".myband";
 
+    /** Réglages audio : choix du périphérique (ASIO, WASAPI…), puis latence et sa correction. */
+    class AudioSettingsPanel : public Component,
+                               private Timer
+    {
+    public:
+        explicit AudioSettingsPanel (AppContext& c)
+            // entrées : toutes celles de l'interface peuvent servir (choix par piste) ; sortie : une paire stéréo
+            // entrées et sorties : toutes celles de l'interface peuvent servir (choix par piste)
+            : ctx (c), selector (c.deviceManager, 0, AudioEngine::maxInputChannels, 0, AudioEngine::maxOutputChannels,
+                                 true, false, true, false)
+        {
+            addAndMakeVisible (selector);
+
+            masterLabel.setText ("Sortie principale (mixage)", dontSendNotification);
+            addAndMakeVisible (masterLabel);
+            masterBox.setTooltip ("Paire de sorties de l'interface qui reçoit le mixage, le métronome et la pré-écoute"_u);
+            masterBox.onChange = [this]
+            {
+                const int ch = masterBox.getSelectedId() - 1;
+                if (ch < 0 || ch == ctx.engine.getMasterOutput())
+                    return;
+                ctx.engine.setMasterOutput (ch);
+                ctx.properties.getUserSettings()->setValue ("masterOutput", ch);
+            };
+            addAndMakeVisible (masterBox);
+
+            latencyLabel.setColour (Label::textColourId, Theme::textDim);
+            addAndMakeVisible (latencyLabel);
+
+            correctionLabel.setText ("Correction de la latence d'enregistrement", dontSendNotification);
+            addAndMakeVisible (correctionLabel);
+
+            correction.setSliderStyle (Slider::LinearHorizontal);
+            correction.setTextBoxStyle (Slider::TextBoxRight, false, 80, 22);
+            correction.setRange (-100.0, 100.0, 0.1);
+            correction.setTextValueSuffix (" ms");
+            correction.setDoubleClickReturnValue (true, 0.0);
+            correction.setValue (ctx.engine.getLatencyCorrectionMs(), dontSendNotification);
+            correction.setTooltip ("Ajoutée à la latence annoncée par le pilote. Augmentez-la si les prises "
+                                   "arrivent en retard sur le tempo, diminuez-la si elles sont en avance."_u);
+            correction.onValueChange = [this]
+            {
+                ctx.engine.setLatencyCorrectionMs (correction.getValue());
+                ctx.properties.getUserSettings()->setValue ("latencyCorrectionMs", correction.getValue());
+                updateLatency();
+            };
+            addAndMakeVisible (correction);
+
+            updateLatency();
+            startTimer (500);   // le périphérique peut changer depuis le sélecteur ou le panneau du pilote
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (8);
+            auto bottom = r.removeFromBottom (110);
+            selector.setBounds (r);
+
+            auto masterRow = bottom.removeFromTop (30);
+            masterLabel.setBounds (masterRow.removeFromLeft (220));
+            masterBox.setBounds (masterRow.withWidth (jmin (260, masterRow.getWidth())).reduced (0, 2));
+            latencyLabel.setBounds (bottom.removeFromTop (24));
+            correctionLabel.setBounds (bottom.removeFromTop (24));
+            correction.setBounds (bottom.removeFromTop (26));
+        }
+
+    private:
+        AppContext& ctx;
+        AudioDeviceSelectorComponent selector;
+        Label latencyLabel, correctionLabel, masterLabel;
+        Slider correction;
+        ComboBox masterBox;
+        String listedDevice;
+        int listedOutputs = -1;
+
+        void timerCallback() override { updateLatency(); }
+
+        /** Liste des paires de sortie, refaite seulement quand le périphérique change. */
+        void updateMasterBox (AudioIODevice* device)
+        {
+            const auto names = device != nullptr ? device->getOutputChannelNames() : StringArray();
+            const auto name = device != nullptr ? device->getName() : String();
+
+            if (name == listedDevice && names.size() == listedOutputs)
+                return;
+
+            listedDevice = name;
+            listedOutputs = names.size();
+            masterBox.clear (dontSendNotification);
+
+            const int n = jmin (names.size(), AudioEngine::maxOutputChannels);
+            for (int ch = 0; ch + 1 < n; ch += 2)
+                masterBox.addItem ("Sorties "_u + String (ch + 1) + "-" + String (ch + 2), ch + 1);
+            if (n == 1)
+                masterBox.addItem ("Sortie 1 (mono)", 1);
+
+            const int current = ctx.engine.getMasterOutput();
+            if (masterBox.indexOfItemId (current + 1) < 0 && n > 0)
+                masterBox.addItem ("Sorties "_u + String (current + 1) + "-" + String (current + 2) + " (indisponibles)"_u, current + 1);
+
+            masterBox.setSelectedId (current + 1, dontSendNotification);
+        }
+
+        void updateLatency()
+        {
+            auto* device = ctx.deviceManager.getCurrentAudioDevice();
+            updateMasterBox (device);
+
+            if (device == nullptr || device->getCurrentSampleRate() <= 0)
+            {
+                latencyLabel.setText ("Aucun périphérique audio actif."_u, dontSendNotification);
+                return;
+            }
+
+            const double sr = device->getCurrentSampleRate();
+            auto ms = [sr] (int64 samples) { return String ((double) samples * 1000.0 / sr, 1) + " ms"; };
+
+            latencyLabel.setText ("Latence du pilote : entrée "_u + ms (ctx.engine.getInputLatency())
+                                    + ", sortie " + ms (ctx.engine.getOutputLatency())
+                                    + "  —  compensation des prises : "_u + ms (ctx.engine.getAudioRecordingOffset()),
+                                  dontSendNotification);
+        }
+    };
+
     /** Export du mixage sur un thread de travail avec barre de progression. */
     class ExportJob : public ThreadWithProgressWindow
     {
@@ -398,11 +522,11 @@ void MainComponent::showSettingsMenu()
 
 void MainComponent::showAudioSettings()
 {
-    auto* selector = new AudioDeviceSelectorComponent (ctx.deviceManager, 0, 2, 0, 2, true, false, true, false);
-    selector->setSize (520, 480);
+    auto* panel = new AudioSettingsPanel (ctx);
+    panel->setSize (560, 620);
 
     DialogWindow::LaunchOptions o;
-    o.content.setOwned (selector);
+    o.content.setOwned (panel);
     o.dialogTitle = "Réglages audio et MIDI"_u;
     o.dialogBackgroundColour = Theme::panel;
     o.escapeKeyTriggersCloseButton = true;
