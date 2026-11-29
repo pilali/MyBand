@@ -79,6 +79,8 @@ TrackHeader::TrackHeader (AppContext& c, ValueTree t) : track (t), ctx (c)
     muteButton.onClick = [this] { track.setProperty (IDs::mute, muteButton.getToggleState(), &ctx.project.undo); };
     soloButton.onClick = [this] { track.setProperty (IDs::solo, soloButton.getToggleState(), &ctx.project.undo); };
     monitorButton.onClick = [this] { track.setProperty (IDs::monitor, monitorButton.getToggleState(), nullptr); };
+    armButton.setClickingTogglesState (true);
+    armButton.onClick = [this] { track.setProperty (IDs::armed, armButton.getToggleState(), nullptr); };
 
     volume.setSliderStyle (Slider::LinearHorizontal);
     volume.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
@@ -91,6 +93,7 @@ TrackHeader::TrackHeader (AppContext& c, ValueTree t) : track (t), ctx (c)
     addAndMakeVisible (muteButton);
     addAndMakeVisible (soloButton);
     addAndMakeVisible (volume);
+    addAndMakeVisible (armButton);
 
     if (! Project::isMidiTrack (track))
         addAndMakeVisible (monitorButton);
@@ -108,6 +111,7 @@ void TrackHeader::updateFromModel()
     muteButton.setToggleState (track[IDs::mute], dontSendNotification);
     soloButton.setToggleState (track[IDs::solo], dontSendNotification);
     monitorButton.setToggleState (track[IDs::monitor], dontSendNotification);
+    armButton.setToggleState (track[IDs::armed], dontSendNotification);
     if (! volume.isMouseButtonDown())
         volume.setValue (track.getProperty (IDs::volume, 0.8), dontSendNotification);
     repaint();
@@ -187,6 +191,8 @@ void TrackHeader::resized()
     muteButton.setBounds (row.removeFromLeft (26));
     row.removeFromLeft (3);
     soloButton.setBounds (row.removeFromLeft (26));
+    row.removeFromLeft (3);
+    armButton.setBounds (row.removeFromLeft (26));
     row.removeFromLeft (3);
     if (monitorButton.isVisible())
     {

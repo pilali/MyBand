@@ -21,8 +21,9 @@ private:
     AppContext& ctx;
     juce::ValueTree track;
 
-    juce::Label title, instrumentLabel, effectsLabel, emptyLabel, inputLabel;
+    juce::Label title, instrumentLabel, effectsLabel, emptyLabel, inputLabel, outputLabel;
     juce::ComboBox inputBox;   // piste audio : entrée mono ou paire stéréo de l'interface
+    juce::ComboBox outputBox;  // sortie principale ou paire de sorties séparée
     juce::TextButton instrumentButton, showInstrumentButton { "Interface" }, addEffectButton { "+ Ajouter un effet" };
 
     struct Knob : public juce::Component
@@ -53,6 +54,8 @@ private:
     void showInstrumentMenu();
     void updateInputBox();
     void inputChosen();
+    void updateOutputBox();
+    void outputChosen();
     void showAddEffectMenu();
     void bindKnob (Knob&, const juce::Identifier&, double min, double max, double def);
 

@@ -15,9 +15,24 @@ namespace
     public:
         explicit AudioSettingsPanel (AppContext& c)
             // entrées : toutes celles de l'interface peuvent servir (choix par piste) ; sortie : une paire stéréo
-            : ctx (c), selector (c.deviceManager, 0, AudioEngine::maxInputChannels, 0, 2, true, false, true, false)
+            // entrées et sorties : toutes celles de l'interface peuvent servir (choix par piste)
+            : ctx (c), selector (c.deviceManager, 0, AudioEngine::maxInputChannels, 0, AudioEngine::maxOutputChannels,
+                                 true, false, true, false)
         {
             addAndMakeVisible (selector);
+
+            masterLabel.setText ("Sortie principale (mixage)", dontSendNotification);
+            addAndMakeVisible (masterLabel);
+            masterBox.setTooltip ("Paire de sorties de l'interface qui reçoit le mixage, le métronome et la pré-écoute"_u);
+            masterBox.onChange = [this]
+            {
+                const int ch = masterBox.getSelectedId() - 1;
+                if (ch < 0 || ch == ctx.engine.getMasterOutput())
+                    return;
+                ctx.engine.setMasterOutput (ch);
+                ctx.properties.getUserSettings()->setValue ("masterOutput", ch);
+            };
+            addAndMakeVisible (masterBox);
 
             latencyLabel.setColour (Label::textColourId, Theme::textDim);
             addAndMakeVisible (latencyLabel);
@@ -48,9 +63,12 @@ namespace
         void resized() override
         {
             auto r = getLocalBounds().reduced (8);
-            auto bottom = r.removeFromBottom (78);
+            auto bottom = r.removeFromBottom (110);
             selector.setBounds (r);
 
+            auto masterRow = bottom.removeFromTop (30);
+            masterLabel.setBounds (masterRow.removeFromLeft (220));
+            masterBox.setBounds (masterRow.withWidth (jmin (260, masterRow.getWidth())).reduced (0, 2));
             latencyLabel.setBounds (bottom.removeFromTop (24));
             correctionLabel.setBounds (bottom.removeFromTop (24));
             correction.setBounds (bottom.removeFromTop (26));
@@ -59,14 +77,44 @@ namespace
     private:
         AppContext& ctx;
         AudioDeviceSelectorComponent selector;
-        Label latencyLabel, correctionLabel;
+        Label latencyLabel, correctionLabel, masterLabel;
         Slider correction;
+        ComboBox masterBox;
+        String listedDevice;
+        int listedOutputs = -1;
 
         void timerCallback() override { updateLatency(); }
+
+        /** Liste des paires de sortie, refaite seulement quand le périphérique change. */
+        void updateMasterBox (AudioIODevice* device)
+        {
+            const auto names = device != nullptr ? device->getOutputChannelNames() : StringArray();
+            const auto name = device != nullptr ? device->getName() : String();
+
+            if (name == listedDevice && names.size() == listedOutputs)
+                return;
+
+            listedDevice = name;
+            listedOutputs = names.size();
+            masterBox.clear (dontSendNotification);
+
+            const int n = jmin (names.size(), AudioEngine::maxOutputChannels);
+            for (int ch = 0; ch + 1 < n; ch += 2)
+                masterBox.addItem ("Sorties "_u + String (ch + 1) + "-" + String (ch + 2), ch + 1);
+            if (n == 1)
+                masterBox.addItem ("Sortie 1 (mono)", 1);
+
+            const int current = ctx.engine.getMasterOutput();
+            if (masterBox.indexOfItemId (current + 1) < 0 && n > 0)
+                masterBox.addItem ("Sorties "_u + String (current + 1) + "-" + String (current + 2) + " (indisponibles)"_u, current + 1);
+
+            masterBox.setSelectedId (current + 1, dontSendNotification);
+        }
 
         void updateLatency()
         {
             auto* device = ctx.deviceManager.getCurrentAudioDevice();
+            updateMasterBox (device);
 
             if (device == nullptr || device->getCurrentSampleRate() <= 0)
             {
@@ -475,7 +523,7 @@ void MainComponent::showSettingsMenu()
 void MainComponent::showAudioSettings()
 {
     auto* panel = new AudioSettingsPanel (ctx);
-    panel->setSize (560, 580);
+    panel->setSize (560, 620);
 
     DialogWindow::LaunchOptions o;
     o.content.setOwned (panel);

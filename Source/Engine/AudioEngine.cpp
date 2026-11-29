@@ -21,6 +21,9 @@ AudioEngine::AudioEngine (Project& p, PluginHost& host, AudioDeviceManager& dm, 
     for (int i = 0; i < maxInputChannels; ++i)
         inputMap[(size_t) i] = i;
 
+    for (int i = 0; i < maxOutputChannels; ++i)
+        outputPhysical[(size_t) i] = i;
+
     Reverb::Parameters rp;
     rp.roomSize = 0.7f;
     rp.damping = 0.45f;
@@ -104,73 +107,96 @@ void AudioEngine::toggleRecord()
         return;
     }
 
-    auto track = project.findTrack (selectedTrack);
+    // pistes armées ; à défaut, la piste sélectionnée
+    std::vector<ValueTree> targets;
+    for (auto t : project.getTracks())
+        if ((bool) t[IDs::armed])
+            targets.push_back (t);
 
-    if (! track.isValid())
+    if (targets.empty())
+    {
+        auto selected = project.findTrack (selectedTrack);
+        if (selected.isValid())
+            targets.push_back (selected);
+    }
+
+    if (targets.empty())
     {
         if (onError)
-            onError ("Sélectionnez d'abord la piste sur laquelle enregistrer."_u);
+            onError ("Sélectionnez la piste sur laquelle enregistrer, ou armez une ou plusieurs pistes (bouton rond)."_u);
         return;
     }
 
     handleUpdateNowIfNeeded();
     stopPreview();
 
-    const bool isMidi = Project::isMidiTrack (track);
-    const int inputChannel = jlimit (0, maxInputChannels - 1, (int) track.getProperty (IDs::inputChannel, 0));
-    const bool inputStereo = (bool) track.getProperty (IDs::inputStereo, false) && inputChannel + 1 < maxInputChannels;
+    // les entrées d'abord : activer un canal peut redémarrer le périphérique (et changer sa latence)
+    for (auto& t : targets)
+        if (! Project::isMidiTrack (t))
+            ensureInputEnabled ((int) t.getProperty (IDs::inputChannel, 0), (bool) t.getProperty (IDs::inputStereo, false));
 
-    if (! isMidi)
-        ensureInputEnabled (inputChannel, inputStereo);   // peut redémarrer le périphérique : avant le calcul de latence
+    const auto audioOffset = getAudioRecordingOffset();
+    const auto midiOffset = getMidiRecordingOffset();
+    const auto stamp = Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S");
 
-    std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
-    File file;
+    std::vector<Take> newTakes;
 
-    if (! isMidi)
+    for (auto& t : targets)
     {
-        auto folder = getRecordingsFolder();
-        folder.createDirectory();
-        file = folder.getNonexistentChildFile ("Prise " + Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"), ".wav");
+        Take take;
+        take.trackId = t[IDs::id];
+        take.isMidi = Project::isMidiTrack (t);
+        take.offset = take.isMidi ? midiOffset : audioOffset;
 
-        std::unique_ptr<OutputStream> stream (file.createOutputStream().release());
-
-        if (stream == nullptr)
+        if (! take.isMidi)
         {
-            if (onError)
-                onError ("Impossible de créer le fichier d'enregistrement :\n"_u + file.getFullPathName());
-            return;
+            take.inputChannel = jlimit (0, maxInputChannels - 1, (int) t.getProperty (IDs::inputChannel, 0));
+            take.stereo = (bool) t.getProperty (IDs::inputStereo, false) && take.inputChannel + 1 < maxInputChannels;
+            // le son joué à la position P revient à l'entrée « offset » échantillons plus tard :
+            // on ignore ce début pour que l'échantillon 0 du fichier tombe sur le début de la prise
+            take.skipLeft = take.offset;
+
+            auto folder = getRecordingsFolder();
+            folder.createDirectory();
+            take.file = folder.getNonexistentChildFile (File::createLegalFileName ("Prise " + t[IDs::name].toString() + " " + stamp), ".wav");
+
+            std::unique_ptr<OutputStream> stream (take.file.createOutputStream().release());
+            std::unique_ptr<AudioFormatWriter> w;
+
+            if (stream != nullptr)
+            {
+                WavAudioFormat wav;
+                w = wav.createWriterFor (stream, AudioFormatWriterOptions{}
+                                                     .withSampleRate (getSampleRate())
+                                                     .withNumChannels (take.stereo ? 2 : 1)
+                                                     .withBitsPerSample (24));
+            }
+
+            if (w == nullptr)
+            {
+                for (auto& done : newTakes)
+                {
+                    done.writer.reset();
+                    done.file.deleteFile();
+                }
+                take.file.deleteFile();
+
+                if (onError)
+                    onError ("Impossible de créer le fichier d'enregistrement :\n"_u + take.file.getFullPathName());
+                return;
+            }
+
+            take.writer = std::make_unique<AudioFormatWriter::ThreadedWriter> (w.release(), writerThread, 65536);
         }
 
-        WavAudioFormat wav;
-        auto w = wav.createWriterFor (stream, AudioFormatWriterOptions{}
-                                                  .withSampleRate (getSampleRate())
-                                                  .withNumChannels (inputStereo ? 2 : 1)
-                                                  .withBitsPerSample (24));
-        if (w == nullptr)
-        {
-            if (onError)
-                onError ("Impossible d'initialiser l'enregistreur WAV.");
-            return;
-        }
-
-        writer = std::make_unique<AudioFormatWriter::ThreadedWriter> (w.release(), writerThread, 65536);
+        newTakes.push_back (std::move (take));
     }
 
-    const auto offset = isMidi ? getMidiRecordingOffset() : getAudioRecordingOffset();
-
     const ScopedLock sl (graphLock);
-    recordWriter = std::move (writer);
-    recordFile = file;
-    recordIsMidi = isMidi;
-    recordTrackId = selectedTrack;
+    takes = std::move (newTakes);
+    recordHasMidi = std::any_of (takes.begin(), takes.end(), [] (const Take& t) { return t.isMidi; });
     recordStart = position;
     recordedSamples = 0;
-    recordOffset = offset;
-    recordInputChannel = inputChannel;
-    recordStereo = inputStereo;
-    // le son joué à la position P revient à l'entrée « offset » échantillons plus tard :
-    // on ignore ce début pour que l'échantillon 0 du fichier tombe sur recordStart
-    recordSkipLeft = isMidi ? 0 : offset;
     recordedMidi.clear();
     recording = true;
     playing = true;
@@ -178,97 +204,107 @@ void AudioEngine::toggleRecord()
 
 void AudioEngine::finishRecording()
 {
-    std::unique_ptr<AudioFormatWriter::ThreadedWriter> writer;
+    std::vector<Take> finished;
     std::vector<std::pair<int64, MidiMessage>> midiEvents;
-    int64 start, length, offset;
+    int64 start, recorded;
     double spb;
-    File file;
-    int trackId;
-    bool isMidi;
 
     {
         const ScopedLock sl (graphLock);
         recording = false;
-        writer = std::move (recordWriter);
+        finished.swap (takes);
         midiEvents.swap (recordedMidi);
         recordedMidi.reserve (65536);
         start = recordStart;
-        length = recordedSamples;
-        offset = recordOffset;
+        recorded = recordedSamples;
         spb = snapshot != nullptr ? snapshot->samplesPerBeat : 0.0;
-        file = recordFile;
-        trackId = recordTrackId;
-        isMidi = recordIsMidi;
     }
 
-    // la prise audio a perdu ses « offset » premiers échantillons (latence compensée)
-    if (! isMidi)
-        length -= offset;
+    for (auto& take : finished)
+        take.writer.reset();   // vide le tampon et ferme le fichier
 
-    writer.reset();  // vide le tampon et ferme le fichier
-
-    auto track = project.findTrack (trackId);
-
-    if (! track.isValid() || spb <= 0 || length <= 0)
+    bool transactionStarted = false;
+    auto beginTransaction = [&]
     {
-        if (! isMidi && length <= 0)
-            file.deleteFile();   // prise plus courte que la latence compensée : rien d'utile
-        return;
-    }
+        if (! transactionStarted)
+            project.undo.beginNewTransaction ("Enregistrement");
+        transactionStarted = true;
+    };
 
-    const double startBeat = (double) start / spb;
-    const double lengthBeats = (double) length / spb;
-
-    project.undo.beginNewTransaction ("Enregistrement");
-
-    if (! isMidi)
+    for (auto& take : finished)
     {
-        if (lengthBeats > 0.05)
-            project.addAudioRegion (track, file, startBeat, lengthBeats, 0.0, false, track[IDs::name].toString());
-        else
-            file.deleteFile();
-        return;
-    }
+        auto track = project.findTrack (take.trackId);
 
-    // MIDI : appariement note-on / note-off
-    std::vector<NoteData> notes;
-    std::map<int, std::pair<int64, int>> held;
-    const int64 endTime = start + length;
+        // la prise audio a perdu ses « offset » premiers échantillons (latence compensée)
+        const int64 length = take.isMidi ? recorded : recorded - take.offset;
 
-    for (auto& [time, msg] : midiEvents)
-    {
-        if (msg.isNoteOn())
+        if (! track.isValid() || spb <= 0 || length <= 0)
         {
-            held[msg.getNoteNumber()] = { time, msg.getVelocity() };
+            if (! take.isMidi && length <= 0)
+                take.file.deleteFile();   // prise plus courte que la latence compensée : rien d'utile
+            continue;
         }
-        else if (msg.isNoteOff())
+
+        const double startBeat = (double) start / spb;
+        const double lengthBeats = (double) length / spb;
+
+        if (! take.isMidi)
         {
-            auto it = held.find (msg.getNoteNumber());
-            if (it != held.end())
+            if (lengthBeats > 0.05)
             {
-                notes.push_back ({ msg.getNoteNumber(), (double) it->second.first / spb,
-                                   jmax (0.05, (double) (time - it->second.first) / spb), it->second.second });
-                held.erase (it);
+                beginTransaction();
+                project.addAudioRegion (track, take.file, startBeat, lengthBeats, 0.0, false, track[IDs::name].toString());
+            }
+            else
+            {
+                take.file.deleteFile();
+            }
+            continue;
+        }
+
+        // MIDI : appariement note-on / note-off, recalé de la latence de sortie
+        std::vector<NoteData> notes;
+        std::map<int, std::pair<int64, int>> held;
+        const int64 endTime = start + length;
+
+        for (auto& [rawTime, msg] : midiEvents)
+        {
+            const int64 time = rawTime - take.offset;
+
+            if (msg.isNoteOn())
+            {
+                held[msg.getNoteNumber()] = { time, msg.getVelocity() };
+            }
+            else if (msg.isNoteOff())
+            {
+                auto it = held.find (msg.getNoteNumber());
+                if (it != held.end())
+                {
+                    notes.push_back ({ msg.getNoteNumber(), (double) it->second.first / spb,
+                                       jmax (0.05, (double) (time - it->second.first) / spb), it->second.second });
+                    held.erase (it);
+                }
             }
         }
+
+        for (auto& [note, onInfo] : held)
+            notes.push_back ({ note, (double) onInfo.first / spb, jmax (0.05, (double) (endTime - onInfo.first) / spb), onInfo.second });
+
+        if (notes.empty())
+            continue;
+
+        // La région commence à la mesure de départ et se termine à la mesure suivant la fin.
+        const double beatsPerBar = project.getBeatsPerBar();
+        const double regionStart = std::floor (startBeat / beatsPerBar) * beatsPerBar;
+        const double regionEnd = std::ceil ((startBeat + lengthBeats) / beatsPerBar) * beatsPerBar;
+
+        for (auto& n : notes)
+            n.start = jmax (0.0, n.start - regionStart);   // note jouée juste avant le début, recalée
+
+        beginTransaction();
+        project.addMidiRegion (track, regionStart, jmax (beatsPerBar, regionEnd - regionStart),
+                               track[IDs::name].toString(), notes);
     }
-
-    for (auto& [note, onInfo] : held)
-        notes.push_back ({ note, (double) onInfo.first / spb, jmax (0.05, (double) (endTime - onInfo.first) / spb), onInfo.second });
-
-    if (notes.empty())
-        return;
-
-    // La région commence à la mesure de départ et se termine à la mesure suivant la fin.
-    const double beatsPerBar = project.getBeatsPerBar();
-    const double regionStart = std::floor (startBeat / beatsPerBar) * beatsPerBar;
-    const double regionEnd = std::ceil ((startBeat + lengthBeats) / beatsPerBar) * beatsPerBar;
-
-    for (auto& n : notes)
-        n.start -= regionStart;
-
-    project.addMidiRegion (track, regionStart, jmax (beatsPerBar, regionEnd - regionStart),
-                           track[IDs::name].toString(), notes);
 }
 
 File AudioEngine::getRecordingsFolder() const
@@ -322,6 +358,97 @@ void AudioEngine::ensureInputEnabled (int firstChannel, bool stereo)
 
     if (err.isNotEmpty() && onError)
         onError ("Impossible d'activer l'entrée audio :\n"_u + err);
+}
+
+void AudioEngine::setMasterOutput (int firstChannel)
+{
+    masterOutput = jlimit (0, maxOutputChannels - 2, firstChannel);
+    ensureOutputsEnabled();
+
+    const ScopedLock sl (graphLock);
+    updateOutputMap (deviceManager.getCurrentAudioDevice());
+}
+
+void AudioEngine::updateOutputMap (AudioIODevice* device)
+{
+    // appelé sous graphLock
+    outputActive = 0;
+    masterOutL = 0;
+    masterOutR = 1;
+
+    if (device == nullptr)
+        return;
+
+    const auto active = device->getActiveOutputChannels();
+    std::array<int, maxOutputChannels> activeIndexOf;
+    int index = 0;
+
+    for (int ch = 0; ch < maxOutputChannels; ++ch)
+    {
+        activeIndexOf[(size_t) ch] = -1;
+        if (active[ch])
+        {
+            outputActive |= (uint64) 1 << ch;
+            activeIndexOf[(size_t) ch] = index;
+            outputPhysical[(size_t) index++] = ch;
+        }
+    }
+
+    // paire principale ; si elle n'est pas active, les deux premières sorties actives
+    const int m = masterOutput.load();
+    if (activeIndexOf[(size_t) m] >= 0)
+    {
+        masterOutL = activeIndexOf[(size_t) m];
+        masterOutR = activeIndexOf[(size_t) m + 1] >= 0 ? activeIndexOf[(size_t) m + 1] : -1;
+    }
+    else
+    {
+        masterOutL = 0;
+        masterOutR = index > 1 ? 1 : -1;
+    }
+}
+
+void AudioEngine::ensureOutputsEnabled()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+
+    // paires demandées : la sortie principale et les sorties séparées des pistes
+    std::vector<int> pairs { masterOutput.load() };
+    for (auto t : project.getTracks())
+    {
+        const int o = (int) t.getProperty (IDs::outputChannel, -1);
+        if (o >= 0)
+            pairs.push_back (o);
+    }
+
+    const int available = device->getOutputChannelNames().size();
+    auto setup = deviceManager.getAudioDeviceSetup();
+    auto wanted = setup.useDefaultOutputChannels ? device->getActiveOutputChannels() : setup.outputChannels;
+
+    bool changed = false;
+    for (int first : pairs)
+    {
+        for (int ch = first; ch <= first + 1; ++ch)
+        {
+            if (ch >= 0 && ch < jmin (available, maxOutputChannels) && ! wanted[ch])
+            {
+                wanted.setBit (ch);
+                changed = true;
+            }
+        }
+    }
+
+    if (! changed)
+        return;
+
+    setup.useDefaultOutputChannels = false;
+    setup.outputChannels = wanted;
+    const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+
+    if (err.isNotEmpty() && onError)
+        onError ("Impossible d'activer la sortie audio :\n"_u + err);
 }
 
 const float* AudioEngine::getInput (const float* const* inputs, int numInputs, int physical, int offset) const
@@ -565,16 +692,21 @@ void AudioEngine::valueTreePropertyChanged (ValueTree& tree, const Identifier& p
     if (tree.hasType (IDs::TRACK))
     {
         if (prop == IDs::volume || prop == IDs::pan || prop == IDs::mute || prop == IDs::solo
-             || prop == IDs::monitor || prop == IDs::inputChannel || prop == IDs::inputStereo || prop == IDs::reverbSend || prop == IDs::echoSend || prop == IDs::name
+             || prop == IDs::monitor || prop == IDs::inputChannel || prop == IDs::inputStereo
+             || prop == IDs::armed || prop == IDs::outputChannel || prop == IDs::reverbSend || prop == IDs::echoSend || prop == IDs::name
              || prop == IDs::colour)
         {
             if (auto* p = findPlayer (tree[IDs::id]))
                 applyTrackParams (*p, tree);
 
             // écoute de l'entrée : le canal choisi doit être actif dans le périphérique
-            if ((prop == IDs::monitor || prop == IDs::inputChannel || prop == IDs::inputStereo)
+            if ((prop == IDs::monitor || prop == IDs::inputChannel || prop == IDs::inputStereo || prop == IDs::armed)
                  && (bool) tree[IDs::monitor] && ! Project::isMidiTrack (tree))
                 ensureInputEnabled ((int) tree.getProperty (IDs::inputChannel, 0), (bool) tree.getProperty (IDs::inputStereo, false));
+
+            // sortie séparée : la paire choisie doit être active
+            if (prop == IDs::outputChannel)
+                ensureOutputsEnabled();
             return;
         }
     }
@@ -608,6 +740,8 @@ void AudioEngine::applyTrackParams (TrackPlayer& p, const ValueTree& t)
     p.monitor = (bool) t.getProperty (IDs::monitor, false);
     p.inputChannel = jlimit (0, maxInputChannels - 1, (int) t.getProperty (IDs::inputChannel, 0));
     p.inputStereo = (bool) t.getProperty (IDs::inputStereo, false);
+    p.armed = (bool) t.getProperty (IDs::armed, false);
+    p.outputChannel = jlimit (-1, maxOutputChannels - 2, (int) t.getProperty (IDs::outputChannel, -1));
     p.reverbSend = (float) (double) t.getProperty (IDs::reverbSend, 0.0);
     p.echoSend = (float) (double) t.getProperty (IDs::echoSend, 0.0);
 }
@@ -619,6 +753,9 @@ void AudioEngine::handleAsyncUpdate()
     autoLimiter = (bool) project.state.getProperty (IDs::autoLimiter, true);
 
     syncPlayers (compileSnapshot (getSampleRate()));
+
+    // morceau ouvert ou pistes ajoutées : leurs sorties séparées doivent être actives
+    ensureOutputsEnabled();
 }
 
 std::unique_ptr<AudioEngine::Snapshot> AudioEngine::compileSnapshot (double sr)
@@ -948,6 +1085,9 @@ void AudioEngine::prepareAll()
     reverbBus.setSize (2, bs);
     echoBus.setSize (2, bs);
     previewScratch.setSize (2, bs);
+    directBuffer.setSize (maxOutputChannels, bs);
+    directBuffer.clear();
+    directUsed = 0;
     liveMidi.ensureSize (4096);
     chunkMidi.ensureSize (4096);
     reverb.setSampleRate (sr);
@@ -974,6 +1114,7 @@ void AudioEngine::audioDeviceAboutToStart (AudioIODevice* device)
 
     const ScopedLock sl (graphLock);
     inputMap = map;
+    updateOutputMap (device);
     const bool changed = newRate != sampleRate || newBlock != blockSize;
     sampleRate = newRate;
     blockSize = newBlock;
@@ -1029,16 +1170,26 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputs, 
 
         renderBlock (view, n, offsetInputs, numIn, true);
 
-        // mixage stéréo : sortie mono → canal gauche ; sorties au-delà de la paire choisie → silence
-        for (int ch = 0; ch < numOutputs; ++ch)
+        // mixage principal sur sa paire, sorties séparées des pistes sur les leurs, silence ailleurs
+        // (renderBlock a rempli directBuffer et directUsed sous graphLock ; seul ce thread les lit ici)
+        for (int a = 0; a < numOutputs; ++a)
         {
-            if (outputs[ch] == nullptr)
+            auto* dest = outputs[a];
+            if (dest == nullptr)
                 continue;
 
-            if (ch < 2)
-                FloatVectorOperations::copy (outputs[ch] + done, view.getReadPointer (ch), n);
+            dest += done;
+
+            if (a == masterOutL)
+                FloatVectorOperations::copy (dest, view.getReadPointer (0), n);
+            else if (a == masterOutR)
+                FloatVectorOperations::copy (dest, view.getReadPointer (1), n);
             else
-                FloatVectorOperations::clear (outputs[ch] + done, n);
+                FloatVectorOperations::clear (dest, n);
+
+            const int physical = a < maxOutputChannels ? outputPhysical[(size_t) a] : -1;
+            if (physical >= 0 && (directUsed & ((uint64) 1 << physical)) != 0)
+                FloatVectorOperations::add (dest, directBuffer.getReadPointer (physical), n);
         }
 
         done += n;
@@ -1051,6 +1202,12 @@ void AudioEngine::renderBlock (AudioBuffer<float>& out, int numSamples,
     out.clear();
 
     const ScopedLock sl (graphLock);
+
+    // sorties séparées : on repart de zéro pour ce bloc
+    for (int ch = 0; ch < maxOutputChannels; ++ch)
+        if ((directUsed & ((uint64) 1 << ch)) != 0)
+            directBuffer.clear (ch, 0, directBuffer.getNumSamples());
+    directUsed = 0;
 
     liveMidi.clear();
 
@@ -1171,35 +1328,36 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
     // Enregistrement
     if (recording && isPlaying && live)
     {
-        if (recordWriter != nullptr)
+        // canal absent (périphérique changé en cours de prise) : silence
+        previewScratch.clear (0, 0, numSamples);
+        const float* silence = previewScratch.getReadPointer (0);
+
+        for (auto& take : takes)
         {
+            if (take.writer == nullptr)
+                continue;
+
             // compensation de latence : le début de l'entrée précède le premier son entendu
-            const int skip = (int) jmin<int64> (recordSkipLeft, numSamples);
-            recordSkipLeft -= skip;
+            const int skip = (int) jmin<int64> (take.skipLeft, numSamples);
+            take.skipLeft -= skip;
             const int toWrite = numSamples - skip;
 
-            if (toWrite > 0)
-            {
-                // canal absent (périphérique changé en cours de prise) : silence
-                previewScratch.clear (0, 0, toWrite);
-                const float* silence = previewScratch.getReadPointer (0);
+            if (toWrite <= 0)
+                continue;
 
-                const float* chans[2];
-                for (int c = 0; c < (recordStereo ? 2 : 1); ++c)
-                {
-                    chans[c] = getInput (inputs, numInputs, recordInputChannel + c, inputOffset + skip);
-                    if (chans[c] == nullptr)
-                        chans[c] = silence;
-                }
+            const float* chans[2] = { silence, silence };
+            for (int c = 0; c < (take.stereo ? 2 : 1); ++c)
+                if (auto* in = getInput (inputs, numInputs, take.inputChannel + c, inputOffset + skip))
+                    chans[c] = in;
 
-                recordWriter->write (chans, toWrite);
-            }
+            take.writer->write (chans, toWrite);
         }
 
-        if (recordIsMidi)
+        // positions brutes : chaque prise MIDI retire sa compensation à la fin
+        if (recordHasMidi)
             for (const auto meta : chunkMidi)
                 if (recordedMidi.size() < recordedMidi.capacity())
-                    recordedMidi.emplace_back (pos + meta.samplePosition - recordOffset, meta.getMessage());
+                    recordedMidi.emplace_back (pos + meta.samplePosition, meta.getMessage());
 
         recordedSamples += numSamples;
     }
@@ -1239,7 +1397,8 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
                 addAudioRegions (tp, pos, numSamples);
         }
 
-        if (live && tp.trackId == selected)
+        // jeu en direct : la piste sélectionnée et les pistes armées
+        if (live && (tp.trackId == selected || tp.armed.load()))
         {
             if (tp.isMidi)
             {
@@ -1292,8 +1451,22 @@ void AudioEngine::renderChunk (AudioBuffer<float>& out, int outOffset, int numSa
         const float gainL = vol * std::cos (panPos) * MathConstants<float>::sqrt2;
         const float gainR = vol * std::sin (panPos) * MathConstants<float>::sqrt2;
 
-        out.addFromWithRamp (0, outOffset, view.getReadPointer (0), numSamples, tp.lastGainL, gainL);
-        out.addFromWithRamp (1, outOffset, view.getReadPointer (1), numSamples, tp.lastGainR, gainR);
+        // sortie séparée (en direct seulement : l'export mixe tout sur la sortie principale),
+        // si sa paire est active ; sinon la piste reste dans le mixage principal
+        const int o = tp.outputChannel.load();
+        const bool direct = live && o >= 0 && o + 1 < maxOutputChannels && (outputActive & ((uint64) 1 << o)) != 0;
+
+        if (direct)
+        {
+            directBuffer.addFromWithRamp (o,     outOffset, view.getReadPointer (0), numSamples, tp.lastGainL, gainL);
+            directBuffer.addFromWithRamp (o + 1, outOffset, view.getReadPointer (1), numSamples, tp.lastGainR, gainR);
+            directUsed |= ((uint64) 3 << o);
+        }
+        else
+        {
+            out.addFromWithRamp (0, outOffset, view.getReadPointer (0), numSamples, tp.lastGainL, gainL);
+            out.addFromWithRamp (1, outOffset, view.getReadPointer (1), numSamples, tp.lastGainR, gainR);
+        }
 
         if (audible)
         {

@@ -94,6 +94,14 @@ public:
     /** Active dans le périphérique les canaux d'entrée physiques demandés par une piste
         (redémarre le périphérique seulement s'ils ne l'étaient pas). Thread principal. */
     void ensureInputEnabled (int firstChannel, bool stereo);
+
+    //==============================================================================
+    // Sorties audio
+    static constexpr int maxOutputChannels = 64;
+
+    /** Paire stéréo (premier canal physique) qui reçoit le mixage principal. Thread principal. */
+    void setMasterOutput (int firstChannel);
+    int getMasterOutput() const                { return masterOutput.load(); }
     juce::File getRecordingsFolder() const;
 
     std::function<void (const juce::String&)> onError;
@@ -162,6 +170,8 @@ private:
         std::atomic<bool> mute { false }, solo { false }, monitor { false };
         std::atomic<int> inputChannel { 0 };          // canal d'entrée physique
         std::atomic<bool> inputStereo { false };
+        std::atomic<bool> armed { false };            // armée pour l'enregistrement
+        std::atomic<int> outputChannel { -1 };        // -1 = sortie principale, sinon paire physique séparée
         std::atomic<float> level { 0.0f };
 
         juce::ValueTree instrumentNode;
@@ -223,25 +233,43 @@ private:
     std::unique_ptr<juce::AudioProcessor> previewSynth;
     juce::int64 previewLength = 0, previewPos = 0;
 
-    // Enregistrement
+    // Enregistrement : une prise par piste armée (ou la piste sélectionnée)
+    struct Take
+    {
+        int trackId = -1;
+        bool isMidi = false;
+        std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer;
+        juce::File file;
+        int inputChannel = 0;
+        bool stereo = false;
+        juce::int64 offset = 0;     // compensation de latence (échantillons)
+        juce::int64 skipLeft = 0;   // audio : échantillons d'entrée encore à ignorer
+    };
+
     juce::TimeSliceThread writerThread { "MyBand Recorder" };
-    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> recordWriter;
-    juce::File recordFile;
-    int recordTrackId = -1;
-    bool recordIsMidi = false;
+    std::vector<Take> takes;
+    bool recordHasMidi = false;
     juce::int64 recordStart = 0, recordedSamples = 0;
-    juce::int64 recordOffset = 0, recordSkipLeft = 0;   // compensation : échantillons d'entrée à ignorer
-    int recordInputChannel = 0;
-    bool recordStereo = false;
+    std::vector<std::pair<juce::int64, juce::MidiMessage>> recordedMidi;   // positions brutes (non recalées)
+    std::atomic<int> inputLatency { 0 }, outputLatency { 0 };
+    std::atomic<double> latencyCorrectionMs { 0.0 };
 
     // canal physique → index dans les entrées actives passées au callback (-1 = canal inactif)
     std::array<int, maxInputChannels> inputMap {};
 
     /** Pointeur sur le canal d'entrée physique `physical` dans ce morceau de bloc, ou nullptr. */
     const float* getInput (const float* const* inputs, int numInputs, int physical, int offset) const;
-    std::atomic<int> inputLatency { 0 }, outputLatency { 0 };
-    std::atomic<double> latencyCorrectionMs { 0.0 };
-    std::vector<std::pair<juce::int64, juce::MidiMessage>> recordedMidi;
+
+    // Sorties : index actif → canal physique, et les deux sorties actives de la sortie principale
+    std::array<int, maxOutputChannels> outputPhysical {};
+    std::atomic<int> masterOutL { 0 }, masterOutR { 1 };
+    std::atomic<int> masterOutput { 0 };          // premier canal physique de la paire principale
+    juce::AudioBuffer<float> directBuffer;        // sorties séparées, indexées par canal physique
+    juce::uint64 directUsed = 0;                  // canaux de directBuffer remplis dans ce bloc
+    juce::uint64 outputActive = 0;                // canaux de sortie physiques actifs
+
+    void updateOutputMap (juce::AudioIODevice*);
+    void ensureOutputsEnabled();
 
     //==============================================================================
     void renderBlock (juce::AudioBuffer<float>& out, int numSamples,
